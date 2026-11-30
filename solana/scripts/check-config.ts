@@ -1,9 +1,9 @@
 // Checks a deployed mstocks-core against its network config (config.mainnet.toml / config.testnet.toml):
 // the config itself (both admins set and different, no admin holding a role), the Config account
-// (admins, hook authority, notice and horizon), the program's upgrade authority, and every role's
-// holders on chain (no missing and no extra holder; the retired Clawback has none). Exits 1 on any
-// problem, so it can gate each launch step. Addresses in the config may be Squads multisig accounts;
-// they are checked as their vaults, the addresses that sign.
+// (admins, hook authority, notice and horizon), the custody wallet, the program's upgrade authority,
+// and every role's holders on chain (no missing and no extra holder; the retired Clawback has none).
+// Exits 1 on any problem, so it can gate each launch step. Addresses in the config may be Squads
+// multisig accounts; they are checked as their vaults, the addresses that sign.
 //   NETWORK=mainnet tsx scripts/check-config.ts [--roles-rpc <rpc>]
 // The chain is the one the same config points at (RPC_URL overrides its endpoint); to check another
 // file, give its path as NETWORK. Listing role holders needs getProgramAccounts: the config's
@@ -11,7 +11,7 @@
 import { fetchEncodedAccount, getAddressDecoder } from "@solana/kit";
 import { configuredRoles, signerAddress } from "./lib/admin.ts";
 import { CONFIG_PATH, config, ROLE_NAMES, type Config } from "./lib/config.ts";
-import { fetchConfig, programDataPda, ROLE_NAMES_IN_ORDER, roleHolders } from "./lib/core.ts";
+import { fetchConfig, fetchCustodyOwner, programDataPda, ROLE_NAMES_IN_ORDER, roleHolders } from "./lib/core.ts";
 import { parseArgs, rpc, RPC_URL, withRetry } from "./lib/env.ts";
 
 const args = parseArgs(["roles-rpc"]);
@@ -20,6 +20,7 @@ const path = CONFIG_PATH;
 const cfg: Config = structuredClone(config);
 const toSigner = (v: string) => (v ? signerAddress(v) : Promise.resolve(v));
 for (const k of Object.keys(cfg.admins) as (keyof Config["admins"])[]) cfg.admins[k] = await toSigner(cfg.admins[k]);
+const custody = await toSigner(cfg.compliance?.custody ?? "");
 const rolesRpc = args["roles-rpc"] ?? cfg.solana?.roles_rpc ?? RPC_URL;
 const dec = getAddressDecoder();
 
@@ -35,6 +36,7 @@ const expect = (label: string, actual: string, wanted: string) =>
 console.log(`== config file ${path}`);
 const { admin, compliance_admin: complianceAdmin, hook_authority: hook, upgrade_authority: upgrade } = cfg.admins;
 for (const [k, v] of Object.entries(cfg.admins)) (v ? ok : fail)(`admins.${k}`, v || "not set");
+(custody ? ok : fail)("compliance.custody", custody || "not set");
 if (admin && admin === complianceAdmin) fail("admins", "admin and compliance_admin must differ");
 const want = await configuredRoles(cfg.roles).catch((e: Error) => (fail("roles", e.message), new Map<string, Set<string>>()));
 for (const [role, members] of want)
@@ -53,6 +55,9 @@ else {
   expect("min notice", String(conf.minNotice), String(cfg.program.min_notice_seconds));
   expect("max horizon", String(conf.maxHorizon), String(cfg.program.max_horizon_seconds));
 }
+
+console.log("== custody (set_custody)");
+expect("custody wallet", (await fetchCustodyOwner()) ?? "not set", custody);
 
 console.log("== program");
 // ProgramData: u32 enum tag, u64 slot, Option<Pubkey> upgrade authority.

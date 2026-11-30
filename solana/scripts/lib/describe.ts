@@ -1,7 +1,7 @@
 // Readable descriptions of the instructions in a multisig action, printed next to its base58 so the
 // members can check what they approve on their Ledgers: Core instructions by name with their
-// arguments and named accounts (from the IDL), the CCIP handoff instructions, program upgrades, and
-// moving a mint authority (Token-2022 SetAuthority).
+// arguments and named accounts (from the IDL), the CCIP registration and handoff instructions, program
+// upgrades, moving a mint authority (Token-2022 SetAuthority), minting and token account creation.
 import { createHash } from "node:crypto";
 import { getAddressDecoder, type Instruction } from "@solana/kit";
 import { CORE_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, idl } from "./core.ts";
@@ -10,7 +10,7 @@ const dec = getAddressDecoder();
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const u64 = (b: Uint8Array, o: number) => new DataView(b.buffer, b.byteOffset + o, 8).getBigUint64(0, true);
 const ROLES: string[] = idl.types.find((t: { name: string }) => t.name === "Role").type.variants.map((v: { name: string }) => v.name);
-const WELL_KNOWN = new Set(["config", "authority", "system_program", "token_program", "role_entry", "mint_state", "mantle_index"]);
+const WELL_KNOWN = new Set(["config", "authority", "system_program", "token_program", "role_entry", "mint_state", "mantle_index", "custody"]);
 
 type IdlIx = { name: string; discriminator: number[]; accounts: { name: string }[]; args: { name: string; type: unknown }[] };
 const coreByDisc = new Map<string, IdlIx>(idl.instructions.map((i: IdlIx) => [hex(Uint8Array.from(i.discriminator)), i]));
@@ -29,12 +29,18 @@ function coreArgs(name: string, data: Uint8Array): string {
     case "propose_admin":
     case "propose_compliance_admin":
       return `new ${dec.decode(a.subarray(0, 32))}`;
+    case "set_custody":
+      return `custody wallet ${dec.decode(a.subarray(0, 32))}`;
     default:
       return a.length ? `args ${hex(a)}` : "";
   }
 }
 
 const CCIP_NAMES = [
+  "owner_propose_administrator",
+  "initialize",
+  "init_chain_remote_config",
+  "append_remote_pool_addresses",
   "accept_admin_role_token_admin_registry",
   "accept_ownership",
   "transfer_admin_role_token_admin_registry",
@@ -74,6 +80,10 @@ export function describeInstruction(ix: Instruction): string {
     const members = accounts.length > 2 ? `, signed by its member ${accounts.slice(2).join(", ")}` : "";
     return `Token-2022 SetAuthority: ${accounts[0]} ${type} authority → ${next} (current authority ${accounts[1]}${members})`;
   }
+  if (ix.programAddress === TOKEN_2022_PROGRAM_ID && data[0] === 14)
+    return `Token-2022 MintToChecked: ${u64(data, 1)} (raw) of mint ${accounts[0]} → ${accounts[1]} (mint authority ${accounts[2]})`;
+  if (ix.programAddress === "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
+    return `create token account ${accounts[1]} of ${accounts[2]} for mint ${accounts[3]}${data[0] === 1 ? " if missing" : ""} (rent from ${accounts[0]})`;
   const ccip = ccipByDisc.get(hex(data.subarray(0, 8)));
   if (ccip) return `CCIP ${ccip} on ${ix.programAddress} [${accounts.join(", ")}]`;
   return `${ix.programAddress} data ${hex(data)} [${accounts.join(", ")}]`;

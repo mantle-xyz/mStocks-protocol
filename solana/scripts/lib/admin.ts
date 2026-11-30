@@ -4,7 +4,7 @@
 //                         the action as a base58 transaction message for the Squads app, where a
 //                         member imports it and the members approve it with their Ledgers;
 //   <any other address>   e.g. the vault itself: the same, printed for that address as signer.
-import { address, type Address, type Instruction, type KeyPairSigner } from "@solana/kit";
+import { address, createNoopSigner, type Address, type Instruction, type KeyPairSigner, type TransactionSigner } from "@solana/kit";
 import { asSquadsMultisig, multisigInfo, squadsImport, vaultAddress } from "./squads.ts";
 import { describeInstruction } from "./describe.ts";
 import { ROLE_NAMES, setting } from "./config.ts";
@@ -36,6 +36,13 @@ export async function signerAddress(value: string): Promise<Address> {
 }
 
 export const adminAddress = (admin: Admin): Address => (typeof admin === "string" ? admin : admin.address);
+
+/**
+ * The admin as an instruction signer: the keypair, or for a multisig a signer that only marks the
+ * vault's account as signing (Token-2022 builders otherwise treat a bare address as a multisig
+ * owner). Nothing is signed with it: a multisig's instructions are printed for the Squads app.
+ */
+export const signerFor = (admin: Admin): TransactionSigner => (typeof admin === "string" ? createNoopSigner(admin) : admin);
 
 /**
  * The signing address for an authority that cannot be taken back once set: the program's upgrade

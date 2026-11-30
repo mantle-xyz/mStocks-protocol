@@ -207,7 +207,6 @@ export function multisigFromConfig(value: string): PublicKey {
     upgrade_authority: config?.admins.upgrade_authority,
     hook_authority: config?.admins.hook_authority,
     unpauser: config?.roles.unpauser?.length === 1 ? config.roles.unpauser[0] : undefined,
-    ccip_admin: config?.ccip.solana_ccip_admin || config?.admins.admin,
   };
   if (value in named) {
     const resolved = named[value];
