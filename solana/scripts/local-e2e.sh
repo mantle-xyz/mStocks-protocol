@@ -51,6 +51,11 @@ if npx tsx scripts/create-mint.ts --payer "$WORK/deployer.json" --registrar "$WO
 WRONG=$(npx tsx scripts/create-mint.ts --payer "$WORK/deployer.json" --registrar "$WORK/deployer.json" --hook-authority "$(pk hook)" \
   --name Wrong --symbol WRONG --uri https://example.com --mantle-token 0x00000000000000000000000000000000000000bb \
   --initial-multiplier-1e18 1000000000000000000 | awk '/^mint: /{print $2}')
+# Core refuses while the key that created the mint can still mint into it; handed to the admin, it goes.
+if npx tsx scripts/unregister-mint.ts --payer "$WORK/deployer.json" --admin "$WORK/admin.json" --mint "$WRONG" >"$WORK/out" 2>&1; then
+  echo "UNEXPECTED: unregistered while another key held the mint authority"; exit 1; fi
+grep -q "holds the mint authority, not the admin" "$WORK/out" || { echo "UNEXPECTED refusal:"; cat "$WORK/out"; exit 1; }
+spl-token -u l --program-2022 authorize "$WRONG" mint "$(pk admin)" --authority "$WORK/deployer.json" --fee-payer "$WORK/deployer.json" >/dev/null
 npx tsx scripts/unregister-mint.ts --payer "$WORK/deployer.json" --admin "$WORK/admin.json" --mint "$WRONG"
 # A mint the CCIP pool can mint into is never unregistered: here its mint authority is the 1-of-2
 # Token-2022 multisig of the pool signer and the admin that mStocks uses (handoff-mint-authority.ts
@@ -65,7 +70,7 @@ spl-token -u l --program-2022 authorize "$POOLED" mint "$MULTISIG" --authority "
 if npx tsx scripts/unregister-mint.ts --payer "$WORK/deployer.json" --admin "$WORK/admin.json" --mint "$POOLED" >"$WORK/out" 2>&1; then
   echo "UNEXPECTED: a mint the CCIP pool can mint into was unregistered (pool signer $POOL_SIGNER, multisig $MULTISIG)"
   spl-token -u l --program-2022 display "$POOLED" | grep -i "mint authority"; cat "$WORK/out"; exit 1; fi
-grep -q "the CCIP pool can mint" "$WORK/out" || { echo "UNEXPECTED refusal:"; cat "$WORK/out"; exit 1; }
+grep -q "holds the mint authority, not the admin" "$WORK/out" || { echo "UNEXPECTED refusal:"; cat "$WORK/out"; exit 1; }
 echo "   unregistering a mint held by the pool's multisig refused"
 echo "== escape hatch: the admin, the multisig's other member, moves the mint authority without the pool"
 if npx tsx scripts/move-mint-authority.ts --payer "$WORK/deployer.json" --admin "$WORK/compliance.json" --mint "$POOLED" --to "$(pk deployer)" >"$WORK/out" 2>&1; then

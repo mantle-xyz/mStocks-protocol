@@ -60,6 +60,6 @@ pub enum CoreError {
     RoleRetired,
     #[msg("Only the compliance admin can do this")]
     NotComplianceAdmin,
-    #[msg("Only a mint whose authority is a plain key can be unregistered, not a program address or a token multisig (the CCIP pool's)")]
-    MintAuthorityNotAKey,
+    #[msg("Only a mint with no mint authority, or held by the admin, can be unregistered")]
+    MintCanStillBeMinted,
 }

@@ -206,13 +206,16 @@ echo "   custody holds 2"
 echo "== unregister a wrongly registered mint through the admin multisig"
 WRONG=$(ts scripts/create-mint.ts --payer "$WORK/registrar.json" --uri https://example.com --name Wrong --symbol WRONG --isin X \
   --mantle-token 0x00000000000000000000000000000000000000bb --initial-multiplier-1e18 1000000000000000000 | awk '/^mint: /{print $2}')
+# Core unregisters a mint only while nobody but the admin can mint into it: the key that created it
+# hands the mint authority to the admin's vault first.
+ADMIN_VAULT=$(ts scripts/squads.ts status --multisig admin | awk '/^multisig /{print $NF}')
+spl-token -u "$LOCAL" --program-2022 authorize "$WRONG" mint "$ADMIN_VAULT" --authority "$WORK/registrar.json" --fee-payer "$D" >/dev/null
 ts scripts/unregister-mint.ts --mint "$WRONG" >"$WORK/p"; U=$(imp admin "unregister_mint" "$WORK/p"); approve admin "$U"; after_time_lock "$TL"; execute admin "$U"
 expect_fail "unregistered mint" "not registered" npx tsx scripts/unregister-mint.ts --mint "$WRONG"
 
 echo "== escape hatch: the admin multisig's vault, a member of the mint authority multisig, moves the mint authority"
 # The 1-of-2 Token-2022 multisig of the pool signer and the admin's vault that ccip-register.ts
 # creates (it needs a CCIP lookup table, absent locally, so it is set up with spl-token).
-ADMIN_VAULT=$(ts scripts/squads.ts status --multisig admin | awk '/^multisig /{print $NF}')
 POOL_SIGNER=$(ts -e "import('./scripts/lib/ccip.ts').then(async (c) => console.log((await c.ccipAccounts('$MINT')).poolSigner))" | tail -1)
 solana-keygen new --no-bip39-passphrase --silent -o "$WORK/token-multisig.json" >/dev/null
 spl-token -u "$LOCAL" --program-2022 create-multisig 1 "$POOL_SIGNER" "$ADMIN_VAULT" --address-keypair "$WORK/token-multisig.json" --fee-payer "$D" >/dev/null
