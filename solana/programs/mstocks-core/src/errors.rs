@@ -20,8 +20,8 @@ pub enum CoreError {
     NotToken2022,
     #[msg("Mint must have 9 decimals")]
     WrongDecimals,
-    #[msg("Mint authority must belong to the CCIP pool, not this program")]
-    MintAuthorityIsCore,
+    #[msg("Mint authority must be the admin until the CCIP pool's mint authority multisig takes it")]
+    MintAuthorityNotAdmin,
     #[msg("Freeze authority must be the program authority PDA")]
     WrongFreezeAuthority,
     #[msg("Scaled UI Amount extension missing or authority is not the program authority PDA")]
@@ -60,6 +60,10 @@ pub enum CoreError {
     RoleRetired,
     #[msg("Only the compliance admin can do this")]
     NotComplianceAdmin,
-    #[msg("Only a mint whose authority is a plain key can be unregistered, not a program address or a token multisig (the CCIP pool's)")]
-    MintAuthorityNotAKey,
+    #[msg("Only a mint with no mint authority, or held by the admin, can be unregistered")]
+    MintCanStillBeMinted,
+    #[msg("Clawback must go to a token account of the configured custody owner")]
+    NotCustody,
+    #[msg("Custody owner must not be the zero address")]
+    ZeroCustodyOwner,
 }

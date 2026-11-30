@@ -8,7 +8,7 @@ use anchor_lang::{prelude::Pubkey, AccountDeserialize, InstructionData, ToAccoun
 use litesvm::LiteSVM;
 use mstocks_core::{
     instructions::MetadataField,
-    state::{Config, Role, AUTHORITY_SEED, CONFIG_SEED, MANTLE_TOKEN_SEED, MINT_SEED, ROLE_SEED},
+    state::{Config, Role, AUTHORITY_SEED, CONFIG_SEED, CUSTODY_SEED, MANTLE_TOKEN_SEED, MINT_SEED, ROLE_SEED},
 };
 use solana_clock::Clock;
 use solana_keypair::Keypair;
@@ -49,6 +49,8 @@ struct Env {
     admin: Keypair,
     compliance_admin: Keypair,
     hook_admin: Keypair,
+    /// The custody wallet clawbacks pay into (set in `new`).
+    custody: Keypair,
     config: Pubkey,
     authority: Pubkey,
     /// Holds `MintRegistrar` (granted in `new`).
@@ -64,6 +66,8 @@ impl Env {
         let (admin, compliance, hook) = (env.admin.pubkey(), env.compliance_admin.pubkey(), env.hook_admin.pubkey());
         env.initialize(&env.payer.insecure_clone(), admin, compliance, hook).expect("initialize");
         env.registrar = Some(env.operator(Role::MintRegistrar));
+        let (compliance, custody) = (env.compliance_admin.insecure_clone(), env.custody.pubkey());
+        env.set_custody_as(&compliance, custody).expect("set custody");
         env
     }
 
@@ -85,6 +89,7 @@ impl Env {
             admin: Keypair::new(),
             compliance_admin: Keypair::new(),
             hook_admin: Keypair::new(),
+            custody: Keypair::new(),
             config: pda(&[CONFIG_SEED]),
             authority: pda(&[AUTHORITY_SEED]),
             registrar: None,
@@ -160,6 +165,7 @@ impl Env {
             mstocks_core::accounts::Clawback {
                 compliance_admin: signer.pubkey(),
                 config: self.config,
+                custody: pda(&[CUSTODY_SEED]),
                 mint: *mint,
                 mint_state: pda(&[MINT_SEED, mint.as_ref()]),
                 source,
@@ -170,6 +176,27 @@ impl Env {
             mstocks_core::instruction::Clawback { amount },
             vec![],
         )
+    }
+
+    fn set_custody_as(&mut self, signer: &Keypair, owner: Pubkey) -> Result<(), String> {
+        let ix = self.core_ix(
+            mstocks_core::accounts::SetCustody {
+                payer: self.payer.pubkey(),
+                compliance_admin: signer.pubkey(),
+                config: self.config,
+                custody: pda(&[CUSTODY_SEED]),
+                system_program: system_program(),
+            },
+            mstocks_core::instruction::SetCustody { owner },
+            vec![],
+        );
+        self.send(&[ix], &[signer]).map(|_| ())
+    }
+
+    /// A token account of `mint` owned by the custody wallet.
+    fn custody_account(&mut self, mint: &Pubkey) -> Pubkey {
+        let owner = self.custody.pubkey();
+        self.token_account(mint, &owner)
     }
 
     /// `pause_all` over `(mint, mint_state)` pairs.
@@ -243,7 +270,9 @@ impl Env {
         let auth = self.authority;
         let hook_authority = opts.hook_authority.unwrap_or(self.hook_admin.pubkey());
         let freeze = opts.freeze_authority.unwrap_or(auth);
-        let mint_auth = if opts.mint_authority_is_core { auth } else { mint_authority.pubkey() };
+        // The fee payer's key is the mint authority while it writes the metadata (Token-2022 wants
+        // its signature), then hands it to the admin in the same transaction, as lib/mint.ts does.
+        let mint_auth = opts.mint_authority.unwrap_or(self.admin.pubkey());
         let m = mint.pubkey();
         let mut ixs = vec![
             create_account(&self.payer.pubkey(), &m, lamports, space as u64, &TOKEN_2022),
@@ -251,7 +280,7 @@ impl Env {
                 &TOKEN_2022,
                 &m,
                 Some(opts.scaled_authority.unwrap_or(auth)),
-                1.0,
+                opts.multiplier.unwrap_or(1.0),
             )
             .unwrap(),
             pausable::instruction::initialize(&TOKEN_2022, &m, &opts.pausable_authority.unwrap_or(auth)).unwrap(),
@@ -290,21 +319,19 @@ impl Env {
                 "https://example.com".into(),
             ),
         ]);
-        if mint_auth != mint_authority.pubkey() {
-            ixs.push(
-                token_ix::set_authority(
-                    &TOKEN_2022,
-                    &m,
-                    Some(&mint_auth),
-                    token_ix::AuthorityType::MintTokens,
-                    &mint_authority.pubkey(),
-                    &[],
-                )
-                .unwrap(),
-            );
-        }
+        ixs.push(
+            token_ix::set_authority(
+                &TOKEN_2022,
+                &m,
+                Some(&mint_auth),
+                token_ix::AuthorityType::MintTokens,
+                &mint_authority.pubkey(),
+                &[],
+            )
+            .unwrap(),
+        );
         self.send(&ixs, &[&mint, &mint_authority]).expect("create mint");
-        TestMint { mint: m, mint_authority }
+        TestMint { mint: m, mint_authority: self.admin.insecure_clone() }
     }
 
     /// Registers `mint` for a Mantle token no other mint uses, signed by the registrar.
@@ -335,19 +362,6 @@ impl Env {
     }
 
     fn unregister_as(&mut self, admin: &Keypair, mint: &Pubkey, mantle_token: [u8; 20]) -> Result<(), String> {
-        let data = self.svm.get_account(mint).unwrap().data;
-        let authority: Option<Pubkey> = StateWithExtensions::<Mint>::unpack(&data).unwrap().base.mint_authority.into();
-        self.unregister_with(admin, mint, mantle_token, authority)
-    }
-
-    /// Unregisters, passing `mint_authority` as the mint's authority account (None omits it).
-    fn unregister_with(
-        &mut self,
-        admin: &Keypair,
-        mint: &Pubkey,
-        mantle_token: [u8; 20],
-        mint_authority: Option<Pubkey>,
-    ) -> Result<(), String> {
         let ix = self.core_ix(
             mstocks_core::accounts::UnregisterMint {
                 admin: admin.pubkey(),
@@ -355,7 +369,6 @@ impl Env {
                 mint: *mint,
                 mint_state: pda(&[MINT_SEED, mint.as_ref()]),
                 mantle_index: pda(&[MANTLE_TOKEN_SEED, &mantle_token]),
-                mint_authority,
             },
             mstocks_core::instruction::UnregisterMint {},
             vec![],
@@ -539,7 +552,10 @@ struct MintOpts {
     freeze_authority: Option<Pubkey>,
     hook_authority: Option<Pubkey>,
     hook_program: Option<Pubkey>,
-    mint_authority_is_core: bool,
+    /// The mint authority once created (the admin when None).
+    mint_authority: Option<Pubkey>,
+    /// The Scaled UI Amount multiplier (1.0 when None).
+    multiplier: Option<f64>,
     pointer_authority: Option<Pubkey>,
     close_authority: bool,
     scaled_authority: Option<Pubkey>,
@@ -558,6 +574,7 @@ impl MintOpts {
 
 struct TestMint {
     mint: Pubkey,
+    /// The admin: the mint authority of a registered mint until the CCIP multisig takes it.
     mint_authority: Keypair,
 }
 
@@ -695,7 +712,11 @@ fn register_mint_rejects_each_misconfiguration() {
         (MintOpts { freeze_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongFreezeAuthority"),
         (MintOpts { hook_program: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
         (MintOpts { hook_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
-        (MintOpts { mint_authority_is_core: true, ..MintOpts::valid() }, "MintAuthorityIsCore"),
+        (MintOpts { mint_authority: Some(pda(&[AUTHORITY_SEED])), ..MintOpts::valid() }, "MintAuthorityNotAdmin"),
+        // A plain key could mint, unbacked, until the CCIP handoff: only the admin may hold it.
+        (MintOpts { mint_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "MintAuthorityNotAdmin"),
+        (MintOpts { multiplier: Some(1e-10), ..MintOpts::valid() }, "MultiplierOutOfRange"),
+        (MintOpts { multiplier: Some(2e9), ..MintOpts::valid() }, "MultiplierOutOfRange"),
         (MintOpts { pointer_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongMetadataPointer"),
         (MintOpts { close_authority: true, ..MintOpts::valid() }, "UnexpectedExtension"),
         (MintOpts { scaled_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongScaledUiConfig"),
@@ -743,7 +764,7 @@ fn a_mint_held_by_a_program_is_never_unregistered() {
     .unwrap();
     env.send(&[ix], &[&m.mint_authority]).unwrap();
     let admin = env.admin.insecure_clone();
-    assert_err(env.unregister_as(&admin, &m.mint, [30u8; 20]), "MintAuthorityNotAKey");
+    assert_err(env.unregister_as(&admin, &m.mint, [30u8; 20]), "MintCanStillBeMinted");
 }
 
 #[test]
@@ -781,20 +802,37 @@ fn a_mint_held_by_a_token_multisig_is_never_unregistered() {
     env.send(&[create, init, hand_over], &[&multisig, &m.mint_authority]).unwrap();
     assert!(multisig.pubkey().is_on_curve(), "a multisig's address is a plain key's");
     let admin = env.admin.insecure_clone();
-    assert_err(env.unregister_as(&admin, &m.mint, [31u8; 20]), "MintAuthorityNotAKey");
+    assert_err(env.unregister_as(&admin, &m.mint, [31u8; 20]), "MintCanStillBeMinted");
 }
 
+/// Only the admin (from registration until the CCIP handoff) or nobody may hold the mint authority
+/// of a mint that leaves Core: any other key could mint into it once it is unregistered.
 #[test]
-fn unregistering_requires_the_mint_authority_account() {
+fn a_mint_held_by_another_key_is_never_unregistered() {
     let mut env = Env::new();
     let m = env.create_mint(MintOpts::valid());
     let registrar = env.registrar.as_ref().unwrap().insecure_clone();
     env.register_as(&registrar, &m.mint, [32u8; 20]).unwrap();
     let admin = env.admin.insecure_clone();
-    assert_err(env.unregister_with(&admin, &m.mint, [32u8; 20], None), "MintAuthorityNotAKey");
-    let other = Keypair::new().pubkey();
-    assert_err(env.unregister_with(&admin, &m.mint, [32u8; 20], Some(other)), "MintAuthorityNotAKey");
-    env.unregister_with(&admin, &m.mint, [32u8; 20], Some(m.mint_authority.pubkey())).unwrap();
+    let key = Keypair::new();
+    let set_minter = |env: &mut Env, current: &Keypair, next: Option<&Pubkey>| {
+        let ix = token_ix::set_authority(
+            &TOKEN_2022,
+            &m.mint,
+            next,
+            token_ix::AuthorityType::MintTokens,
+            &current.pubkey(),
+            &[],
+        )
+        .unwrap();
+        env.send(&[ix], &[current]).map(|_| ())
+    };
+    set_minter(&mut env, &admin, Some(&key.pubkey())).unwrap();
+    assert_err(env.unregister_as(&admin, &m.mint, [32u8; 20]), "MintCanStillBeMinted");
+    // With no mint authority nobody can mint: the registration can be undone.
+    env.svm.airdrop(&key.pubkey(), 1_000_000_000).unwrap();
+    set_minter(&mut env, &key, None).unwrap();
+    env.unregister_as(&admin, &m.mint, [32u8; 20]).unwrap();
 }
 
 #[test]
@@ -845,7 +883,7 @@ fn clawback_reports_the_freeze_it_leaves() {
     let mut env = Env::new();
     let m = env.registered_mint();
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 1_000).unwrap();
     let compliance = env.compliance_admin.insecure_clone();
     // From a usable account: it ends frozen, and Frozen says so.
@@ -1008,7 +1046,7 @@ fn clawback_moves_frozen_balance_to_custody_and_refreezes() {
     let m = env.registered_mint();
     let blocked = Keypair::new();
     let source = env.token_account(&m.mint, &blocked.pubkey());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 1_000).unwrap();
     let freezer = env.operator(Role::Freezer);
     env.set_frozen(&freezer, &m.mint, &[source], true).unwrap();
@@ -1256,7 +1294,7 @@ fn clawback_from_unfrozen_account_still_ends_frozen() {
     let mut env = Env::new();
     let m = env.registered_mint();
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 500).unwrap();
     let compliance = env.compliance_admin.insecure_clone();
     let ix = env.clawback_ix(&compliance, &m.mint, source, custody, 200);
@@ -1450,7 +1488,7 @@ fn only_the_compliance_admin_claws_back() {
     let mut env = Env::new();
     let m = env.registered_mint();
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 1_000).unwrap();
     let admin = env.admin.insecure_clone();
     let freezer = env.operator(Role::Freezer);
@@ -1471,7 +1509,7 @@ fn clawback_rejects_wrong_accounts_and_a_paused_mint() {
     let mut env = Env::new();
     let (m, other) = (env.registered_mint(), env.registered_mint());
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     let foreign = env.token_account(&other.mint, &Pubkey::new_unique());
     env.mint_to(&m, &source, 1_000).unwrap();
     env.mint_to(&other, &foreign, 1_000).unwrap();
@@ -1496,4 +1534,53 @@ fn clawback_rejects_wrong_accounts_and_a_paused_mint() {
     env.set_paused(&unpauser, &m.mint, false).unwrap();
     claw(&mut env, source, custody).unwrap();
     assert_eq!(env.token(&source), (900, AccountState::Frozen));
+}
+
+/// The compliance admin alone names the custody wallet, and can change it.
+#[test]
+fn custody_is_set_by_the_compliance_admin() {
+    let mut env = Env::new();
+    let (admin, compliance) = (env.admin.insecure_clone(), env.compliance_admin.insecure_clone());
+    let next = Pubkey::new_unique();
+    assert_err(env.set_custody_as(&admin, next), "NotComplianceAdmin");
+    assert_err(env.set_custody_as(&compliance, Pubkey::default()), "ZeroCustodyOwner");
+    env.set_custody_as(&compliance, next).unwrap();
+    let data = env.svm.get_account(&pda(&[CUSTODY_SEED])).unwrap().data;
+    let custody = mstocks_core::state::Custody::try_deserialize(&mut &data[..]).unwrap();
+    assert_eq!(custody.owner, next);
+}
+
+/// A clawback pays only into a token account of the custody wallet: an approved proposal with a
+/// mistyped destination fails instead of sending the tokens elsewhere.
+#[test]
+fn clawback_pays_only_into_custody() {
+    let mut env = Env::new();
+    let m = env.registered_mint();
+    let source = env.token_account(&m.mint, &Pubkey::new_unique());
+    let elsewhere = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
+    env.mint_to(&m, &source, 1_000).unwrap();
+    let compliance = env.compliance_admin.insecure_clone();
+    let ix = env.clawback_ix(&compliance, &m.mint, source, elsewhere, 100);
+    assert_err(env.send(&[ix], &[&compliance]).map(|_| ()), "NotCustody");
+    assert_eq!(env.token(&source), (1_000, AccountState::Initialized), "the failed clawback changed nothing");
+    let ix = env.clawback_ix(&compliance, &m.mint, source, custody, 100);
+    env.send(&[ix], &[&compliance]).unwrap();
+    assert_eq!(env.token(&custody).0, 100);
+}
+
+/// Without a custody wallet no clawback can run.
+#[test]
+fn clawback_needs_a_custody_wallet() {
+    let mut env = Env::bare();
+    let (admin, compliance, hook) = (env.admin.pubkey(), env.compliance_admin.pubkey(), env.hook_admin.pubkey());
+    env.initialize(&env.payer.insecure_clone(), admin, compliance, hook).unwrap();
+    env.registrar = Some(env.operator(Role::MintRegistrar));
+    let m = env.registered_mint();
+    let source = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
+    env.mint_to(&m, &source, 1_000).unwrap();
+    let compliance = env.compliance_admin.insecure_clone();
+    let ix = env.clawback_ix(&compliance, &m.mint, source, custody, 100);
+    assert_err(env.send(&[ix], &[&compliance]).map(|_| ()), "AccountNotInitialized");
 }

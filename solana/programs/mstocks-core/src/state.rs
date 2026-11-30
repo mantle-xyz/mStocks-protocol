@@ -8,6 +8,8 @@ pub const MANTLE_TOKEN_SEED: &[u8] = b"mantle_token";
 /// Seed of the PDA that holds every Token-2022 authority (multiplier, pause, freeze, metadata,
 /// permanent delegate) of every registered mint. Only this program can sign for it.
 pub const AUTHORITY_SEED: &[u8] = b"authority";
+/// Seed of the account naming the custody wallet that clawed-back tokens must go to.
+pub const CUSTODY_SEED: &[u8] = b"custody";
 
 /// Mantle's `ScaledToken` is 18 decimals; Solana amounts are u64, so mints use 9 (1e9 conversion).
 pub const REQUIRED_DECIMALS: u8 = 9;
@@ -16,6 +18,9 @@ pub const REQUIRED_DECIMALS: u8 = 9;
 pub const MULTIPLIER_ONE: u128 = 1_000_000_000_000_000_000;
 pub const MULTIPLIER_MIN: u128 = 1_000_000_000;
 pub const MULTIPLIER_MAX: u128 = 1_000_000_000_000_000_000_000_000_000;
+/// The same bounds as the f64 Token-2022 stores (a mint's initial multiplier is checked in f64).
+pub const MULTIPLIER_MIN_F64: f64 = 1e-9;
+pub const MULTIPLIER_MAX_F64: f64 = 1e9;
 /// Token-2022 stores the multiplier as an f64, which holds 15 significant decimal digits exactly.
 /// Anything finer would be rounded here while Mantle keeps it, so it is rejected instead.
 pub const MULTIPLIER_MAX_SIGNIFICANT_DIGITS: u32 = 15;
@@ -79,6 +84,15 @@ pub struct MintState {
     pub mint: Pubkey,
     /// The Mantle `ScaledToken` this mint mirrors.
     pub mantle_token: [u8; 20],
+    pub bump: u8,
+}
+
+/// `["custody"]`: the wallet whose token accounts are the only destination of a clawback, set by the
+/// compliance admin. Without it a clawback cannot run.
+#[account]
+#[derive(InitSpace)]
+pub struct Custody {
+    pub owner: Pubkey,
     pub bump: u8,
 }
 

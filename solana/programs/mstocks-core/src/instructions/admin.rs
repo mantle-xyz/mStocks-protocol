@@ -13,7 +13,8 @@ pub struct Initialize<'info> {
     pub payer: Signer<'info>,
     #[account(init, payer = payer, space = 8 + Config::INIT_SPACE, seeds = [CONFIG_SEED], bump)]
     pub config: Account<'info, Config>,
-    /// CHECK: PDA that will hold every mint authority; only its bump is recorded here.
+    /// CHECK: PDA that will hold every authority of each mint except minting (the admin, then the CCIP
+    /// pool's multisig); only its bump is recorded here.
     #[account(seeds = [AUTHORITY_SEED], bump)]
     pub authority: UncheckedAccount<'info>,
     /// Initialization is restricted to the upgrade authority so nobody can front-run the

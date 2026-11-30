@@ -99,3 +99,8 @@ pub struct MetadataUpdated {
     pub field: String,
     pub value: String,
 }
+
+#[event]
+pub struct CustodySet {
+    pub owner: Pubkey,
+}
