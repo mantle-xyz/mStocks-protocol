@@ -9,9 +9,11 @@
 # Covers: a practice memo proposal; program.ts deploy / idl / handoff / upgrade / verify (program bytes and IDL; the IDL
 # created, replaced, shrunk, recovered from an unfinished upload, created through the upgrade
 # multisig), init-core and sync-roles from the config (grants split over two compliance proposals,
-# a revoke), check-config, a mint, resume by the unpauser multisig, clawback by the compliance
-# multisig, unregister by the admin multisig, and the negative cases (below threshold, non-member,
-# inside the time lock, wrong admin, handoff before init, old upgrade key).
+# a revoke), check-config, a mint (its mint authority the admin multisig's vault, which mints
+# through a proposal), resume by the unpauser multisig, clawback by the compliance multisig,
+# unregister by the admin multisig, the mint authority handed to a 1-of-2 Token-2022 multisig and
+# taken back (escape hatch) by the admin multisig, and the negative cases (below threshold,
+# non-member, inside the time lock, wrong admin, handoff before init, old upgrade key).
 # Prerequisites: `anchor build`, `scripts/fetch-fixtures.sh`, `npm install`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -97,8 +99,6 @@ pauser = ["$(pk pauser)"]
 unpauser = ["$UNPAUSER_MS"]
 freezer = ["$(pk kms)", "$(pk f1)", "$(pk f2)", "$(pk f3)"]
 unfreezer = ["$(pk kms)", "$(pk f4)", "$(pk f5)", "$(pk f6)"]
-[ccip]
-solana_ccip_admin = ""
 EOF
 # DEPLOYER as an inline base58 private key (a keypair file path works the same way).
 b58key() { python3 -I -c 'import sys, json
@@ -185,8 +185,16 @@ OUT=$(ts scripts/create-mint.ts --payer "$WORK/registrar.json" --uri https://exa
 MINT=$(echo "$OUT" | awk '/^mint: /{print $2}')
 [ -n "$MINT" ] || { echo "$OUT"; fail "create-mint"; }
 echo "   $(echo "$OUT" | grep '^create and register' | cut -c1-80)…"
-USER_ATA=$(ts scripts/dev-mint-to.ts --mint-authority "$WORK/registrar.json" --mint "$MINT" --owner "$(pk user)" --amount 5000000000 | awk '/^ata: /{print $2}')
-CUSTODY_ATA=$(ts scripts/dev-mint-to.ts --mint-authority "$WORK/registrar.json" --mint "$MINT" --owner "$(pk custody)" --amount 0 | awk '/^ata: /{print $2}')
+ADMIN_VAULT=$(ts scripts/squads.ts status --multisig admin | awk '/^multisig /{print $NF}')
+spl-token -u "$LOCAL" --program-2022 display "$MINT" | grep -q "Mint authority: $ADMIN_VAULT" || fail "the admin's vault should hold the mint authority"
+echo "   mint authority: the admin multisig's vault"
+# Minting before the CCIP handoff (dev only) is an admin multisig proposal too.
+ts scripts/dev-mint-to.ts --mint "$MINT" --owner "$(pk user)" --amount 5000000000 >"$WORK/p"
+USER_ATA=$(awk '/^ata: /{print $2}' "$WORK/p")
+MT=$(imp admin "mint 5000000000" "$WORK/p"); approve admin "$MT"; after_time_lock "$TL"; execute admin "$MT"
+spl-token -u "$LOCAL" --program-2022 balance --address "$USER_ATA" | grep -qx 5 || fail "user balance"
+echo "   minted 5 through the admin multisig"
+CUSTODY_ATA=$(spl-token -u "$LOCAL" --program-2022 create-account "$MINT" --owner "$(pk custody)" --fee-payer "$D" | awk '/^Creating account /{print $3}')
 
 echo "== pause (pauser key) → resume through the unpauser multisig from the config"
 ts scripts/pause.ts --operator "$WORK/pauser.json" --mint "$MINT" | grep -E "^pause"
@@ -209,19 +217,25 @@ WRONG=$(ts scripts/create-mint.ts --payer "$WORK/registrar.json" --uri https://e
 ts scripts/unregister-mint.ts --mint "$WRONG" >"$WORK/p"; U=$(imp admin "unregister_mint" "$WORK/p"); approve admin "$U"; after_time_lock "$TL"; execute admin "$U"
 expect_fail "unregistered mint" "not registered" npx tsx scripts/unregister-mint.ts --mint "$WRONG"
 
-echo "== escape hatch: the admin multisig's vault, a member of the mint authority multisig, moves the mint authority"
+echo "== the admin multisig hands the mint authority to the pool's 1-of-2 multisig, and takes it back (escape hatch)"
 # The 1-of-2 Token-2022 multisig of the pool signer and the admin's vault that ccip-register.ts
-# creates (it needs a CCIP lookup table, absent locally, so it is set up with spl-token).
-ADMIN_VAULT=$(ts scripts/squads.ts status --multisig admin | awk '/^multisig /{print $NF}')
+# creates and hands the authority to (it needs a CCIP lookup table, absent locally, so the multisig
+# is set up with spl-token and the handoff, ccip-register's last step, is built here).
 POOL_SIGNER=$(ts -e "import('./scripts/lib/ccip.ts').then(async (c) => console.log((await c.ccipAccounts('$MINT')).poolSigner))" | tail -1)
 solana-keygen new --no-bip39-passphrase --silent -o "$WORK/token-multisig.json" >/dev/null
 spl-token -u "$LOCAL" --program-2022 create-multisig 1 "$POOL_SIGNER" "$ADMIN_VAULT" --address-keypair "$WORK/token-multisig.json" --fee-payer "$D" >/dev/null
-spl-token -u "$LOCAL" --program-2022 authorize "$MINT" mint "$(pk token-multisig)" --authority "$WORK/registrar.json" --fee-payer "$D" >/dev/null
-ts scripts/move-mint-authority.ts --mint "$MINT" --to "$(pk registrar)" >"$WORK/p"
+ts -e "Promise.all([import('./scripts/lib/admin.ts'), import('@solana-program/token-2022')]).then(async ([a, t]) => {
+  const admin = await a.resolveAdmin('$ADMIN_MS');
+  await a.sendOrPrint(null, admin, t.getSetAuthorityInstruction({ owned: '$MINT', owner: a.signerFor(admin),
+    authorityType: t.AuthorityType.MintTokens, newAuthority: '$(pk token-multisig)' }), 'handoff');
+})" >"$WORK/p"
+H=$(imp admin "handoff" "$WORK/p"); approve admin "$H"; after_time_lock "$TL"; execute admin "$H"
+spl-token -u "$LOCAL" --program-2022 display "$MINT" | grep -q "Mint authority: $(pk token-multisig)" || fail "the multisig should hold the mint authority"
+ts scripts/move-mint-authority.ts --mint "$MINT" --to "$ADMIN_VAULT" >"$WORK/p"
 grep -E "^  1\. " "$WORK/p" | cut -c1-160
 MV=$(imp admin "move the mint authority" "$WORK/p"); approve admin "$MV"; after_time_lock "$TL"; execute admin "$MV"
-spl-token -u "$LOCAL" --program-2022 display "$MINT" | grep -q "Mint authority: $(pk registrar)" || fail "the mint authority did not move"
-echo "   moved by the admin's Squads proposal alone"
+spl-token -u "$LOCAL" --program-2022 display "$MINT" | grep -q "Mint authority: $ADMIN_VAULT" || fail "the mint authority did not move"
+echo "   handed over, then moved back to the admin's vault by its Squads proposal alone"
 
 echo "== program.ts upgrade through the upgrade multisig (a build 20,000 bytes larger: the program account is extended first)"
 expect_fail "upgrade by the old deployer key" "does not match" \

@@ -1,5 +1,7 @@
 // Building an mStocks mint: the one transaction that creates a Token-2022 mint exactly as Core requires
-// and registers it with Core (TD §6, "Creating a mint by contract call"). This module is the
+// and registers it with Core (TD §6, "Creating a mint by contract call"). The fee payer holds the mint
+// authority only inside that transaction (Token-2022 wants its signature for the metadata); it goes
+// to the admin before register_mint, which requires it, so no single key can mint at any time. This module is the
 // reference for the backend that creates mints on mainnet, so it stands alone: it needs only
 // @solana/kit and the System / Token-2022 clients (no network config, no IDL file, no RPC), and every
 // signer is a kit TransactionSigner, so a KMS-backed signer works as well as a keypair.
@@ -18,6 +20,7 @@ import {
 import { getCreateAccountInstruction } from "@solana-program/system";
 import {
   AccountState,
+  AuthorityType,
   extension,
   getInitializeDefaultAccountStateInstruction,
   getInitializeMetadataPointerInstruction,
@@ -28,6 +31,7 @@ import {
   getInitializeTokenMetadataInstruction,
   getInitializeTransferHookInstruction,
   getMintSize,
+  getSetAuthorityInstruction,
   getUpdateTokenMetadataFieldInstruction,
   getUpdateTokenMetadataUpdateAuthorityInstruction,
 } from "@solana-program/token-2022";
@@ -45,8 +49,10 @@ const MINT_REGISTRAR = 7;
 export type NewMint = {
   /** The mstocks-core program id. */
   coreProgram: Address;
-  /** Fee payer, temporary mint authority (until the CCIP pool takes it) and first metadata update authority. */
+  /** Fee payer, mint authority within this transaction only, and first metadata update authority. */
   payer: TransactionSigner;
+  /** Core's Config.admin (the admin multisig's vault): the mint authority until the CCIP multisig takes it. */
+  admin: Address;
   /** Holder of the MintRegistrar role; may be the payer (smaller transaction). */
   registrar: TransactionSigner;
   /** The new mint account's key. */
@@ -176,6 +182,7 @@ export async function createMintInstructions(p: NewMint, lamports: bigint): Prom
       ? [getUpdateTokenMetadataFieldInstruction({ metadata: mint, updateAuthority: p.payer, field: { __kind: "Key", fields: ["isin"] }, value: p.isin })]
       : []),
     getUpdateTokenMetadataUpdateAuthorityInstruction({ metadata: mint, updateAuthority: p.payer, newUpdateAuthority: authority }),
+    getSetAuthorityInstruction({ owned: mint, owner: p.payer, authorityType: AuthorityType.MintTokens, newAuthority: p.admin }),
     registerMint,
   ];
 }

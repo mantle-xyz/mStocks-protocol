@@ -198,17 +198,18 @@ type Registry = NonNullable<Awaited<ReturnType<typeof registryState>>>;
 type Pool = NonNullable<Awaited<ReturnType<typeof poolOwnership>>>;
 
 /** The current holder proposes `target` as token admin and pool owner; steps already done are left out. */
-export function handoffProposals(a: CcipAccounts, holder: KeyPairSigner, target: Address, reg: Registry, pool: Pool): Instruction[] {
+export function handoffProposals(a: CcipAccounts, holder: KeyPairSigner | Address, target: Address, reg: Registry, pool: Pool): Instruction[] {
+  const holderAddress = typeof holder === "string" ? holder : holder.address;
   const out: Instruction[] = [];
   if (reg.admin !== target && reg.pending !== target) {
-    if (reg.admin !== holder.address) throw new Error(`token admin is ${reg.admin}, not ${holder.address}`);
+    if (reg.admin !== holderAddress) throw new Error(`token admin is ${reg.admin}, not ${holderAddress}`);
     out.push(
       anchorIx(a.router, "transfer_admin_role_token_admin_registry",
         [[a.routerConfig, "r"], [a.tokenAdminRegistry, "w"], [a.mint, "r"], [holder, "sw"]], new Uint8Array(enc.encode(target))),
     );
   }
   if (pool.owner !== target && pool.proposed !== target) {
-    if (pool.owner !== holder.address) throw new Error(`pool owner is ${pool.owner}, not ${holder.address}`);
+    if (pool.owner !== holderAddress) throw new Error(`pool owner is ${pool.owner}, not ${holderAddress}`);
     out.push(anchorIx(a.poolProgram, "transfer_ownership", [[a.poolState, "w"], [a.mint, "r"], [holder, "s"]], new Uint8Array(enc.encode(target))));
   }
   return out;

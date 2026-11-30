@@ -1,49 +1,49 @@
-// Final step of TD §6: hands the mint authority to the 1-of-2 Token-2022 multisig of the CCIP
-// BurnMint pool signer and the admin's vault (lib/ccip.ts), which ccip-register.ts created and
-// listed in the pool's lookup table. The pool mints through it as with its signer; the admin's
-// vault can later move the authority to another pool without Chainlink.
-// Irreversible from the payer's side, and CCIP self-registration needs the current mint authority
-// to sign, so run it only after ccip-register.ts (normally its --handoff-mint-authority does this).
-//   tsx scripts/handoff-mint-authority.ts --mint-authority <keypair> --mint <mint> [--pool-program <id>]
-//     [--mint-authority-admin <keypair.json|squads multisig>] --yes
-import { address } from "@solana/kit";
-import { AuthorityType, getSetAuthorityInstruction } from "@solana-program/token-2022";
-import { adminAddress, resolveAdmin } from "./lib/admin.ts";
-import {
-  SYSTEM_PROGRAM,
-  ccipAccounts,
-  lookupTableAddresses,
-  mintAuthorityMultisig,
-  mintAuthorityMultisigProblem,
-  registryState,
-} from "./lib/ccip.ts";
+// Final step of TD §6 on its own (ccip-register.ts includes it): the admin, the mint's authority
+// since registration, hands it to the 1-of-2 Token-2022 multisig of the CCIP pool signer and the
+// admin's vault: the last entry of the pool's frozen lookup table, where the pool finds it. Refused
+// unless the supply is still zero: Core registered the mint at zero and only the admin could mint
+// since, so anything else is tokens nobody locked on Mantle. A keypair admin signs and sends
+// (devnet / local); for a Squads multisig the action is printed for the Squads app.
+//   tsx scripts/handoff-mint-authority.ts --mint <mint> [--admin <keypair.json|squads multisig>]
+//     [--payer <keypair>] [--pool-program <id>]
+import { address, fetchEncodedAccount } from "@solana/kit";
+import { AuthorityType, getMintDecoder, getSetAuthorityInstruction } from "@solana-program/token-2022";
+import { adminAddress, optionalPayer, resolveAdmin, sendOrPrint, signerFor } from "./lib/admin.ts";
+import { SYSTEM_PROGRAM, ccipAccounts, lookupTableAddresses, lookupTableAuthority, mintAuthorityMultisigProblem, registryState } from "./lib/ccip.ts";
 import { setting } from "./lib/config.ts";
-import { loadKeypair, parseArgs, required, send } from "./lib/env.ts";
+import { parseArgs, required, rpc, withRetry } from "./lib/env.ts";
 
-const args = parseArgs(["mint-authority", "mint", "mint-authority-admin", "pool-program", "yes"]);
-const mintAuthority = await loadKeypair(required(args, "mint-authority"));
+const args = parseArgs(["mint", "admin", "payer", "pool-program"]);
 const mint = address(required(args, "mint"));
-const admin = adminAddress(await resolveAdmin(setting(args["mint-authority-admin"], "admins.admin", "mint-authority-admin")));
+const admin = await resolveAdmin(setting(args.admin, "admins.admin", "admin"));
+const adminKey = adminAddress(admin);
+const payer = await optionalPayer(args.payer, admin);
 // CCIP's shared BurnMint token pool program (the same id on mainnet and devnet) unless --pool-program.
 const a = await ccipAccounts(mint, { poolProgram: args["pool-program"] });
-const multisig = await mintAuthorityMultisig(mintAuthority.address, mint);
 
-console.log(`pool program: ${a.poolProgram}\npool signer:  ${a.poolSigner}\nmultisig:     ${multisig} (1 of: pool signer, admin ${admin})`);
-// The pool finds the multisig only in the token's (frozen) lookup table, and the multisig must
-// let the pool signer mint alone and the admin move the authority.
+// The multisig: the last entry of the pool's lookup table, which must be frozen.
 const registry = await registryState(a);
 if (!registry || registry.lookupTable === SYSTEM_PROGRAM)
   throw new Error(`mint ${mint} has no CCIP lookup table yet: run ccip-register.ts first`);
-if (!(await lookupTableAddresses(registry.lookupTable)).includes(multisig))
-  throw new Error(`lookup table ${registry.lookupTable} does not list the multisig ${multisig}; the pool could not mint through it`);
-const problem = await mintAuthorityMultisigProblem(multisig, a.poolSigner, admin);
-if (problem) throw new Error(problem);
+if ((await lookupTableAuthority(registry.lookupTable)) !== null)
+  throw new Error(`lookup table ${registry.lookupTable} is not frozen: its authority could close it`);
+const entries = await lookupTableAddresses(registry.lookupTable);
+const multisig = entries[entries.length - 1];
+const problem = await mintAuthorityMultisigProblem(multisig, a.poolSigner, adminKey);
+if (problem) throw new Error(`the lookup table's last entry: ${problem}`);
+console.log(`pool signer ${a.poolSigner}\nmultisig    ${multisig} (1 of: pool signer, admin ${adminKey})`);
 
-if (args.yes !== "true") {
-  console.log("dry run: re-run with --yes to transfer the mint authority to the multisig");
+const acc = await withRetry(() => fetchEncodedAccount(rpc, mint));
+if (!acc.exists) throw new Error(`mint ${mint} not found`);
+const m = getMintDecoder().decode(acc.data);
+const holder = m.mintAuthority.__option === "Some" ? m.mintAuthority.value : null;
+if (holder === multisig) {
+  console.log("the multisig already holds the mint authority");
   process.exit(0);
 }
-const sig = await send(mintAuthority, [
-  getSetAuthorityInstruction({ owned: mint, owner: mintAuthority, authorityType: AuthorityType.MintTokens, newAuthority: multisig }),
-]);
-console.log(`handoff: ${sig}`);
+if (holder !== adminKey) throw new Error(`mint authority is ${holder}, not the admin ${adminKey}`);
+if (m.supply !== 0n) throw new Error(`mint ${mint} has supply ${m.supply}: refusing to hand over the mint authority`);
+
+await sendOrPrint(payer, admin, [
+  getSetAuthorityInstruction({ owned: mint, owner: signerFor(admin), authorityType: AuthorityType.MintTokens, newAuthority: multisig }),
+], `mint authority → multisig ${multisig} (admin ${adminKey})`);

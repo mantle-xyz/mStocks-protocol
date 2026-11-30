@@ -243,7 +243,9 @@ impl Env {
         let auth = self.authority;
         let hook_authority = opts.hook_authority.unwrap_or(self.hook_admin.pubkey());
         let freeze = opts.freeze_authority.unwrap_or(auth);
-        let mint_auth = if opts.mint_authority_is_core { auth } else { mint_authority.pubkey() };
+        // The fee payer's key is the mint authority while it writes the metadata (Token-2022 wants
+        // its signature), then hands it to the admin in the same transaction, as lib/mint.ts does.
+        let mint_auth = opts.mint_authority.unwrap_or(self.admin.pubkey());
         let m = mint.pubkey();
         let mut ixs = vec![
             create_account(&self.payer.pubkey(), &m, lamports, space as u64, &TOKEN_2022),
@@ -290,21 +292,19 @@ impl Env {
                 "https://example.com".into(),
             ),
         ]);
-        if mint_auth != mint_authority.pubkey() {
-            ixs.push(
-                token_ix::set_authority(
-                    &TOKEN_2022,
-                    &m,
-                    Some(&mint_auth),
-                    token_ix::AuthorityType::MintTokens,
-                    &mint_authority.pubkey(),
-                    &[],
-                )
-                .unwrap(),
-            );
-        }
+        ixs.push(
+            token_ix::set_authority(
+                &TOKEN_2022,
+                &m,
+                Some(&mint_auth),
+                token_ix::AuthorityType::MintTokens,
+                &mint_authority.pubkey(),
+                &[],
+            )
+            .unwrap(),
+        );
         self.send(&ixs, &[&mint, &mint_authority]).expect("create mint");
-        TestMint { mint: m, mint_authority }
+        TestMint { mint: m, mint_authority: self.admin.insecure_clone() }
     }
 
     /// Registers `mint` for a Mantle token no other mint uses, signed by the registrar.
@@ -539,7 +539,8 @@ struct MintOpts {
     freeze_authority: Option<Pubkey>,
     hook_authority: Option<Pubkey>,
     hook_program: Option<Pubkey>,
-    mint_authority_is_core: bool,
+    /// The mint authority once created (the admin when None).
+    mint_authority: Option<Pubkey>,
     pointer_authority: Option<Pubkey>,
     close_authority: bool,
     scaled_authority: Option<Pubkey>,
@@ -558,6 +559,7 @@ impl MintOpts {
 
 struct TestMint {
     mint: Pubkey,
+    /// The admin: the mint authority of a registered mint until the CCIP multisig takes it.
     mint_authority: Keypair,
 }
 
@@ -695,7 +697,9 @@ fn register_mint_rejects_each_misconfiguration() {
         (MintOpts { freeze_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongFreezeAuthority"),
         (MintOpts { hook_program: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
         (MintOpts { hook_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
-        (MintOpts { mint_authority_is_core: true, ..MintOpts::valid() }, "MintAuthorityIsCore"),
+        (MintOpts { mint_authority: Some(pda(&[AUTHORITY_SEED])), ..MintOpts::valid() }, "MintAuthorityNotAdmin"),
+        // A plain key could mint, unbacked, until the CCIP handoff: only the admin may hold it.
+        (MintOpts { mint_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "MintAuthorityNotAdmin"),
         (MintOpts { pointer_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongMetadataPointer"),
         (MintOpts { close_authority: true, ..MintOpts::valid() }, "UnexpectedExtension"),
         (MintOpts { scaled_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongScaledUiConfig"),
@@ -791,10 +795,36 @@ fn unregistering_requires_the_mint_authority_account() {
     let registrar = env.registrar.as_ref().unwrap().insecure_clone();
     env.register_as(&registrar, &m.mint, [32u8; 20]).unwrap();
     let admin = env.admin.insecure_clone();
+    // A plain key other than the admin holds the mint authority: Core reads its account to tell
+    // what it is.
+    let holder = Keypair::new();
+    let ix = token_ix::set_authority(
+        &TOKEN_2022,
+        &m.mint,
+        Some(&holder.pubkey()),
+        token_ix::AuthorityType::MintTokens,
+        &m.mint_authority.pubkey(),
+        &[],
+    )
+    .unwrap();
+    env.send(&[ix], &[&m.mint_authority]).unwrap();
+    let m = TestMint { mint: m.mint, mint_authority: holder };
     assert_err(env.unregister_with(&admin, &m.mint, [32u8; 20], None), "MintAuthorityNotAKey");
     let other = Keypair::new().pubkey();
     assert_err(env.unregister_with(&admin, &m.mint, [32u8; 20], Some(other)), "MintAuthorityNotAKey");
     env.unregister_with(&admin, &m.mint, [32u8; 20], Some(m.mint_authority.pubkey())).unwrap();
+}
+
+/// A new mint's authority is the admin, the signer of the unregistration: no account is needed for
+/// it, and a Squads vault (a program address) holding it is accepted.
+#[test]
+fn a_mint_held_by_the_admin_can_be_unregistered() {
+    let mut env = Env::new();
+    let m = env.create_mint(MintOpts::valid());
+    let registrar = env.registrar.as_ref().unwrap().insecure_clone();
+    env.register_as(&registrar, &m.mint, [34u8; 20]).unwrap();
+    let admin = env.admin.insecure_clone();
+    env.unregister_with(&admin, &m.mint, [34u8; 20], None).unwrap();
 }
 
 #[test]

@@ -1,7 +1,7 @@
 // Admin-only: undoes a registration made in error (wrong mint, or the wrong Mantle token) so the
 // mint can be registered again correctly. Core only allows it while the mint has zero supply and
-// its mint authority is a plain key: not the CCIP pool's signer, nor a token multisig through which
-// the pool mints (the mStocks setup).
+// its mint authority is the admin (from registration until the CCIP handoff) or a plain key: not the
+// CCIP pool's signer, nor a token multisig through which the pool mints (the mStocks setup).
 //   tsx scripts/unregister-mint.ts [--payer <keypair>] [--admin <keypair.json|squads multisig>] --mint <mint>
 import { address, fetchEncodedAccount } from "@solana/kit";
 import { getMintDecoder, TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
