@@ -52,6 +52,14 @@ export const mantleTokenPda = (token: Uint8Array) => pda([utf8.encode("mantle_to
 export const rolePda = (role: RoleName, member: Address) =>
   pda([utf8.encode("role"), Uint8Array.of(roleIndex(role)), enc.encode(member)]);
 export const programDataPda = () => pda([enc.encode(CORE_PROGRAM_ID)], BPF_LOADER_UPGRADEABLE);
+/** `["custody"]`: names the custody wallet a clawback pays into. */
+export const custodyPda = () => pda([utf8.encode("custody")]);
+
+/** The custody wallet (Custody: 8-byte discriminator, owner), or null before `set_custody`. */
+export async function fetchCustodyOwner(): Promise<Address | null> {
+  const acc = await withRetry(async () => fetchEncodedAccount(rpc, await custodyPda()));
+  return acc.exists ? getAddressDecoder().decode(acc.data.subarray(8, 40)) : null;
+}
 
 export function roleIndex(role: string): number {
   const i = ROLES.indexOf(role);
