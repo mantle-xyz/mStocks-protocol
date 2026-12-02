@@ -34,6 +34,8 @@ import {TokenIssuer} from "../src/tokenIssuer/TokenIssuer.sol";
 /// role grants and createToken without being blocked. `config.finalAdmin` is NOT used at construction;
 /// it is the FINAL admin (handover target) — after deploy + wiring, run TransferAdmin.s.sol to
 /// grant DEFAULT_ADMIN_ROLE to `config.finalAdmin` and revoke it from the broadcaster.
+/// The standalone deployCompliance entry point can perform that handover when
+/// [compliance].adminRole is set.
 ///
 /// `config.proxyAdmin` (beacon owner / proxy upgrade authority) IS set to its final value at
 /// deploy — the broadcaster never needs it, so it requires no handover.
@@ -92,10 +94,27 @@ contract Deploy is Script {
     }
 
     function deployCompliance() external returns (ComplianceRegistry compliance) {
-        Config memory cfg = _loadConfig();
+        string memory path = vm.envOr("DEPLOY_CONFIG_PATH", string("./config.toml"));
+        string memory toml = vm.readFile(path);
+        Config memory cfg;
+        cfg.complianceOps = _readAddressArrayOr(toml, ".compliance.opsRole");
+        address[] memory admins = _readAddressArrayOr(toml, ".compliance.adminRole");
+        address broadcaster = _broadcaster();
+        for (uint256 i = 0; i < admins.length; ++i) {
+            require(admins[i] != address(0) && admins[i] != broadcaster, "Deploy: invalid compliance admin");
+        }
+        for (uint256 i = 0; i < cfg.complianceOps.length; ++i) {
+            address operator = cfg.complianceOps[i];
+            require(operator != address(0) && operator != broadcaster, "Deploy: invalid compliance operator");
+        }
 
         vm.startBroadcast();
         compliance = _deployCompliance(cfg);
+        if (admins.length != 0) {
+            bytes32 adminRole = compliance.DEFAULT_ADMIN_ROLE();
+            _grantRoles(address(compliance), adminRole, "DEFAULT_ADMIN_ROLE (ComplianceRegistry)", admins);
+            compliance.renounceRole(adminRole, broadcaster);
+        }
         vm.stopBroadcast();
     }
 

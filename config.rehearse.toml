@@ -1,0 +1,134 @@
+# Mantle mainnet test deployment. Use only the addresses in the rehearsal address list.
+# A zero address marks a scenario with a missing address or authorization.
+chain_id = 5000
+
+[addresses]
+factory = "0xa87d9624D072F445eDE063515980136AB6DCb485"
+token_issuer = "0x8e2D5faC563598570cE5396022EDF181cAE2aB57"
+pause_registry = "0x09646B09Cf9e762F8d49b5d120eD1E3834b1C25e"
+original_compliance = "0x7dBe1DF58280CBb2BC6C3979EeaB56aE554F4619"
+
+# No Safe is configured for managing the PauseRegistry roles.
+admin_safe = "0x0000000000000000000000000000000000000000"
+factory_safe = "0x73d96e68D20CD88B138FDfc229c141D51eEBf726"
+upgrade_safe = "0x4F8b75692C8fbCD8E0F3b307a5af10A05315CC75"
+compliance_safe = "0x4F8eC987714a1d2eA5C1f1bc924f23c18A924434"
+mantle_eng_safe = "0x69E0cc792Af7cA5B8E6E0fA555D99c29D3009BdD"
+factory_timelock = "0x57bAc107608B55623771A7f1a3b7e54f0f888bAB"
+upgrade_timelock = "0x6B41c12440a49671Ea3102f72EABE7D2558aA5D1"
+compliance_timelock = "0xb6CeF75BE397FA0648C37FBD312C6B06a54372C7"
+timelock_executor = "0x207E804758e28F2b3fD6E4219671B327100b82f8"
+
+# Global pause is performed through the Bybit mStocks admin console.
+pause_safe = "0x0000000000000000000000000000000000000000"
+unpause_safe = "0xe3fEF789853d850AA2A836716da5F3b110209c1b"
+# REHEARSAL_CLEANUP: Clear this address after restoring the rehearsal's compliance settings.
+new_compliance = "0x6ab19e060c779B1b16E31393ed0E770AB225c11a"
+compliance_test_user = "0x0000000000000000000000000000000000000000"
+
+# Confirm rollback addresses with the corresponding query before each rehearsal.
+original_issuer_implementation = "0x60c266231022ee0474e02f9a99f10ceb26d9f90b"
+original_scaled_implementation = "0x9EaEaaAdbFd67AB6bEe772E1eA4fe2b1E62200ba"
+new_issuer_implementation = "0x0000000000000000000000000000000000000000"
+new_scaled_implementation = "0x0000000000000000000000000000000000000000"
+
+# Role members applied by Deploy.s.sol:Deploy deployCompliance().
+[compliance]
+adminRole = ["0xb6CeF75BE397FA0648C37FBD312C6B06a54372C7", "0x69E0cc792Af7cA5B8E6E0fA555D99c29D3009BdD"]
+opsRole = ["0x6906AfAaB407df4441210e0a66140D0A902777a6"]
+
+# Routes reference [addresses]. Omit timelock to build a direct Safe transaction.
+[routes.admin]
+safe = "admin_safe"
+
+[routes.factory]
+safe = "factory_safe"
+timelock = "factory_timelock"
+executor = "timelock_executor"
+
+[routes.issuer]
+safe = "mantle_eng_safe"
+
+[routes.upgrade]
+safe = "upgrade_safe"
+timelock = "upgrade_timelock"
+executor = "timelock_executor"
+
+[routes.compliance]
+safe = "compliance_safe"
+timelock = "compliance_timelock"
+executor = "timelock_executor"
+
+[routes.pause]
+safe = "pause_safe"
+
+[routes.unpause]
+safe = "unpause_safe"
+
+[scenarios.pause]
+target = "pause_registry"
+all_tokens_from = "factory"
+route = "pause"
+unpause_route = "unpause"
+
+[scenarios.pause_safe]
+targets = ["pause_registry"]
+account = "pause_safe"
+route = "admin"
+
+[scenarios.unpause_safe]
+targets = ["pause_registry"]
+account = "unpause_safe"
+route = "admin"
+
+# Query the factory default and tokens administered by its rehearsal timelock.
+[scenarios.compliance]
+factory = "factory"
+managed_tokens_from = "factory"
+# Uncomment after setting compliance_test_user to inspect the user's block and sanctions flags.
+# user = "compliance_test_user"
+
+[scenarios.compliance_factory]
+factory = "factory"
+original = "original_compliance"
+replacement = "new_compliance"
+route = "factory"
+
+[scenarios.compliance_managed_tokens]
+managed_tokens_from = "factory"
+original = "original_compliance"
+replacement = "new_compliance"
+
+[scenarios.factory_creator]
+targets = ["factory"]
+route = "factory"
+
+[scenarios.issuer_operator]
+targets = ["token_issuer"]
+route = "issuer"
+
+[scenarios.factory_tokens]
+target = "factory"
+offset = 0
+limit = 20
+
+[scenarios.multiplier_scheduler]
+managed_tokens_from = "factory"
+route = "factory"
+
+[scenarios.compliance_operator]
+targets = ["new_compliance"]
+route = "compliance"
+
+[scenarios.token_issuer_upgrade]
+target = "token_issuer"
+original = "original_issuer_implementation"
+replacement = "new_issuer_implementation"
+route = "upgrade"
+# Optional migration_data and restore_migration_data are ABI-encoded hex strings.
+
+[scenarios.scaled_token_upgrade]
+target = "factory"
+original = "original_scaled_implementation"
+replacement = "new_scaled_implementation"
+route = "upgrade"
