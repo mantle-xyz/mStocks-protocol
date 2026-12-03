@@ -40,3 +40,6 @@ unfreezer = ["6UXYYhJpM7uhjzdKzJYmBPyAbN9ZU9yS3Fpf3tZKbMbm", "313TxhxGx1G92mni17
 
 [ccip]
 solana_ccip_admin = "36Ss7VbkAzHBDVYU9s3QsG7U2xSQYQ5XfShMcrCV16DE"   # rehearsal Squads (3/6, 60 s time lock)
+
+[compliance]
+custody = "AsGH2WJYAtHfRNoSepTgCEq1vezBRcZ58w3swKgS8K8r"   # devnet test key (custody.json of devnet-smoke.sh)

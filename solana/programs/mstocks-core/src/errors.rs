@@ -62,4 +62,8 @@ pub enum CoreError {
     NotComplianceAdmin,
     #[msg("Only a mint whose authority is a plain key can be unregistered, not a program address or a token multisig (the CCIP pool's)")]
     MintAuthorityNotAKey,
+    #[msg("Clawback must go to a token account of the configured custody owner")]
+    NotCustody,
+    #[msg("Custody owner must not be the zero address")]
+    ZeroCustodyOwner,
 }

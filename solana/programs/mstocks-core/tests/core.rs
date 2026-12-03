@@ -8,7 +8,7 @@ use anchor_lang::{prelude::Pubkey, AccountDeserialize, InstructionData, ToAccoun
 use litesvm::LiteSVM;
 use mstocks_core::{
     instructions::MetadataField,
-    state::{Config, Role, AUTHORITY_SEED, CONFIG_SEED, MANTLE_TOKEN_SEED, MINT_SEED, ROLE_SEED},
+    state::{Config, Role, AUTHORITY_SEED, CONFIG_SEED, CUSTODY_SEED, MANTLE_TOKEN_SEED, MINT_SEED, ROLE_SEED},
 };
 use solana_clock::Clock;
 use solana_keypair::Keypair;
@@ -49,6 +49,8 @@ struct Env {
     admin: Keypair,
     compliance_admin: Keypair,
     hook_admin: Keypair,
+    /// The custody wallet clawbacks pay into (set in `new`).
+    custody: Keypair,
     config: Pubkey,
     authority: Pubkey,
     /// Holds `MintRegistrar` (granted in `new`).
@@ -64,6 +66,8 @@ impl Env {
         let (admin, compliance, hook) = (env.admin.pubkey(), env.compliance_admin.pubkey(), env.hook_admin.pubkey());
         env.initialize(&env.payer.insecure_clone(), admin, compliance, hook).expect("initialize");
         env.registrar = Some(env.operator(Role::MintRegistrar));
+        let (compliance, custody) = (env.compliance_admin.insecure_clone(), env.custody.pubkey());
+        env.set_custody_as(&compliance, custody).expect("set custody");
         env
     }
 
@@ -85,6 +89,7 @@ impl Env {
             admin: Keypair::new(),
             compliance_admin: Keypair::new(),
             hook_admin: Keypair::new(),
+            custody: Keypair::new(),
             config: pda(&[CONFIG_SEED]),
             authority: pda(&[AUTHORITY_SEED]),
             registrar: None,
@@ -160,6 +165,7 @@ impl Env {
             mstocks_core::accounts::Clawback {
                 compliance_admin: signer.pubkey(),
                 config: self.config,
+                custody: pda(&[CUSTODY_SEED]),
                 mint: *mint,
                 mint_state: pda(&[MINT_SEED, mint.as_ref()]),
                 source,
@@ -170,6 +176,27 @@ impl Env {
             mstocks_core::instruction::Clawback { amount },
             vec![],
         )
+    }
+
+    fn set_custody_as(&mut self, signer: &Keypair, owner: Pubkey) -> Result<(), String> {
+        let ix = self.core_ix(
+            mstocks_core::accounts::SetCustody {
+                payer: self.payer.pubkey(),
+                compliance_admin: signer.pubkey(),
+                config: self.config,
+                custody: pda(&[CUSTODY_SEED]),
+                system_program: system_program(),
+            },
+            mstocks_core::instruction::SetCustody { owner },
+            vec![],
+        );
+        self.send(&[ix], &[signer]).map(|_| ())
+    }
+
+    /// A token account of `mint` owned by the custody wallet.
+    fn custody_account(&mut self, mint: &Pubkey) -> Pubkey {
+        let owner = self.custody.pubkey();
+        self.token_account(mint, &owner)
     }
 
     /// `pause_all` over `(mint, mint_state)` pairs.
@@ -849,7 +876,7 @@ fn clawback_reports_the_freeze_it_leaves() {
     let mut env = Env::new();
     let m = env.registered_mint();
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 1_000).unwrap();
     let compliance = env.compliance_admin.insecure_clone();
     // From a usable account: it ends frozen, and Frozen says so.
@@ -1012,7 +1039,7 @@ fn clawback_moves_frozen_balance_to_custody_and_refreezes() {
     let m = env.registered_mint();
     let blocked = Keypair::new();
     let source = env.token_account(&m.mint, &blocked.pubkey());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 1_000).unwrap();
     let freezer = env.operator(Role::Freezer);
     env.set_frozen(&freezer, &m.mint, &[source], true).unwrap();
@@ -1260,7 +1287,7 @@ fn clawback_from_unfrozen_account_still_ends_frozen() {
     let mut env = Env::new();
     let m = env.registered_mint();
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 500).unwrap();
     let compliance = env.compliance_admin.insecure_clone();
     let ix = env.clawback_ix(&compliance, &m.mint, source, custody, 200);
@@ -1454,7 +1481,7 @@ fn only_the_compliance_admin_claws_back() {
     let mut env = Env::new();
     let m = env.registered_mint();
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     env.mint_to(&m, &source, 1_000).unwrap();
     let admin = env.admin.insecure_clone();
     let freezer = env.operator(Role::Freezer);
@@ -1475,7 +1502,7 @@ fn clawback_rejects_wrong_accounts_and_a_paused_mint() {
     let mut env = Env::new();
     let (m, other) = (env.registered_mint(), env.registered_mint());
     let source = env.token_account(&m.mint, &Pubkey::new_unique());
-    let custody = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
     let foreign = env.token_account(&other.mint, &Pubkey::new_unique());
     env.mint_to(&m, &source, 1_000).unwrap();
     env.mint_to(&other, &foreign, 1_000).unwrap();
@@ -1500,4 +1527,53 @@ fn clawback_rejects_wrong_accounts_and_a_paused_mint() {
     env.set_paused(&unpauser, &m.mint, false).unwrap();
     claw(&mut env, source, custody).unwrap();
     assert_eq!(env.token(&source), (900, AccountState::Frozen));
+}
+
+/// The compliance admin alone names the custody wallet, and can change it.
+#[test]
+fn custody_is_set_by_the_compliance_admin() {
+    let mut env = Env::new();
+    let (admin, compliance) = (env.admin.insecure_clone(), env.compliance_admin.insecure_clone());
+    let next = Pubkey::new_unique();
+    assert_err(env.set_custody_as(&admin, next), "NotComplianceAdmin");
+    assert_err(env.set_custody_as(&compliance, Pubkey::default()), "ZeroCustodyOwner");
+    env.set_custody_as(&compliance, next).unwrap();
+    let data = env.svm.get_account(&pda(&[CUSTODY_SEED])).unwrap().data;
+    let custody = mstocks_core::state::Custody::try_deserialize(&mut &data[..]).unwrap();
+    assert_eq!(custody.owner, next);
+}
+
+/// A clawback pays only into a token account of the custody wallet: an approved proposal with a
+/// mistyped destination fails instead of sending the tokens elsewhere.
+#[test]
+fn clawback_pays_only_into_custody() {
+    let mut env = Env::new();
+    let m = env.registered_mint();
+    let source = env.token_account(&m.mint, &Pubkey::new_unique());
+    let elsewhere = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
+    env.mint_to(&m, &source, 1_000).unwrap();
+    let compliance = env.compliance_admin.insecure_clone();
+    let ix = env.clawback_ix(&compliance, &m.mint, source, elsewhere, 100);
+    assert_err(env.send(&[ix], &[&compliance]).map(|_| ()), "NotCustody");
+    assert_eq!(env.token(&source), (1_000, AccountState::Initialized), "the failed clawback changed nothing");
+    let ix = env.clawback_ix(&compliance, &m.mint, source, custody, 100);
+    env.send(&[ix], &[&compliance]).unwrap();
+    assert_eq!(env.token(&custody).0, 100);
+}
+
+/// Without a custody wallet no clawback can run.
+#[test]
+fn clawback_needs_a_custody_wallet() {
+    let mut env = Env::bare();
+    let (admin, compliance, hook) = (env.admin.pubkey(), env.compliance_admin.pubkey(), env.hook_admin.pubkey());
+    env.initialize(&env.payer.insecure_clone(), admin, compliance, hook).unwrap();
+    env.registrar = Some(env.operator(Role::MintRegistrar));
+    let m = env.registered_mint();
+    let source = env.token_account(&m.mint, &Pubkey::new_unique());
+    let custody = env.custody_account(&m.mint);
+    env.mint_to(&m, &source, 1_000).unwrap();
+    let compliance = env.compliance_admin.insecure_clone();
+    let ix = env.clawback_ix(&compliance, &m.mint, source, custody, 100);
+    assert_err(env.send(&[ix], &[&compliance]).map(|_| ()), "AccountNotInitialized");
 }
