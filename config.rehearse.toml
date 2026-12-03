@@ -8,8 +8,6 @@ token_issuer = "0x8e2D5faC563598570cE5396022EDF181cAE2aB57"
 pause_registry = "0x09646B09Cf9e762F8d49b5d120eD1E3834b1C25e"
 original_compliance = "0x7dBe1DF58280CBb2BC6C3979EeaB56aE554F4619"
 
-# No Safe is configured for managing the PauseRegistry roles.
-admin_safe = "0x0000000000000000000000000000000000000000"
 factory_safe = "0x73d96e68D20CD88B138FDfc229c141D51eEBf726"
 upgrade_safe = "0x4F8b75692C8fbCD8E0F3b307a5af10A05315CC75"
 issuer_safe = "0x59e178DC7FbC3FF42B1acFFDb2FB174F40760A28"
@@ -21,7 +19,6 @@ compliance_timelock = "0xb6CeF75BE397FA0648C37FBD312C6B06a54372C7"
 timelock_executor = "0x207E804758e28F2b3fD6E4219671B327100b82f8"
 
 # Global pause is performed through the Bybit mStocks admin console.
-pause_safe = "0x0000000000000000000000000000000000000000"
 unpause_safe = "0xe3fEF789853d850AA2A836716da5F3b110209c1b"
 # REHEARSAL_CLEANUP: Clear this address after restoring the rehearsal's compliance settings.
 new_compliance = "0x6ab19e060c779B1b16E31393ed0E770AB225c11a"
@@ -39,9 +36,6 @@ adminRole = ["0xb6CeF75BE397FA0648C37FBD312C6B06a54372C7", "0x69E0cc792Af7cA5B8E
 opsRole = ["0x6906AfAaB407df4441210e0a66140D0A902777a6"]
 
 # Routes reference [addresses]. Omit timelock to build a direct Safe transaction.
-[routes.admin]
-safe = "admin_safe"
-
 [routes.factory]
 safe = "factory_safe"
 timelock = "factory_timelock"
@@ -62,27 +56,13 @@ safe = "compliance_safe"
 timelock = "compliance_timelock"
 executor = "timelock_executor"
 
-[routes.pause]
-safe = "pause_safe"
-
 [routes.unpause]
 safe = "unpause_safe"
 
 [scenarios.pause]
 target = "pause_registry"
 all_tokens_from = "factory"
-route = "pause"
 unpause_route = "unpause"
-
-[scenarios.pause_safe]
-targets = ["pause_registry"]
-account = "pause_safe"
-route = "admin"
-
-[scenarios.unpause_safe]
-targets = ["pause_registry"]
-account = "unpause_safe"
-route = "admin"
 
 # Query the factory default and tokens administered by its rehearsal timelock.
 [scenarios.compliance]
@@ -109,11 +89,6 @@ route = "factory"
 [scenarios.issuer_operator]
 targets = ["token_issuer"]
 route = "issuer"
-
-[scenarios.factory_tokens]
-target = "factory"
-offset = 0
-limit = 20
 
 [scenarios.multiplier_scheduler]
 managed_tokens_from = "factory"
