@@ -18,6 +18,9 @@ pub const REQUIRED_DECIMALS: u8 = 9;
 pub const MULTIPLIER_ONE: u128 = 1_000_000_000_000_000_000;
 pub const MULTIPLIER_MIN: u128 = 1_000_000_000;
 pub const MULTIPLIER_MAX: u128 = 1_000_000_000_000_000_000_000_000_000;
+/// The same bounds as the f64 Token-2022 stores (a mint's initial multiplier is checked in f64).
+pub const MULTIPLIER_MIN_F64: f64 = 1e-9;
+pub const MULTIPLIER_MAX_F64: f64 = 1e9;
 /// Token-2022 stores the multiplier as an f64, which holds 15 significant decimal digits exactly.
 /// Anything finer would be rounded here while Mantle keeps it, so it is rejected instead.
 pub const MULTIPLIER_MAX_SIGNIFICANT_DIGITS: u32 = 15;
