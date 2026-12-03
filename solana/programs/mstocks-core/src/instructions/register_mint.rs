@@ -153,6 +153,12 @@ fn validate_mint(mint_info: &AccountInfo, authority: &Pubkey, hook_authority: &P
 
     let scaled = mint.get_extension::<ScaledUiAmountConfig>().map_err(|_| CoreError::WrongScaledUiConfig)?;
     require!(is_authority(Option::<Pubkey>::from(scaled.authority)), CoreError::WrongScaledUiConfig);
+    // The initial multiplier within schedule_multiplier's bounds (1e-9x .. 1e9x).
+    let in_bounds = |m: f64| (MULTIPLIER_MIN_F64..=MULTIPLIER_MAX_F64).contains(&m);
+    require!(
+        in_bounds(f64::from(scaled.multiplier)) && in_bounds(f64::from(scaled.new_multiplier)),
+        CoreError::MultiplierOutOfRange
+    );
 
     let pausable = mint.get_extension::<PausableConfig>().map_err(|_| CoreError::WrongPausableConfig)?;
     require!(is_authority(Option::<Pubkey>::from(pausable.authority)), CoreError::WrongPausableConfig);
