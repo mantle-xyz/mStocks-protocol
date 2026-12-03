@@ -251,7 +251,7 @@ impl Env {
                 &TOKEN_2022,
                 &m,
                 Some(opts.scaled_authority.unwrap_or(auth)),
-                1.0,
+                opts.multiplier.unwrap_or(1.0),
             )
             .unwrap(),
             pausable::instruction::initialize(&TOKEN_2022, &m, &opts.pausable_authority.unwrap_or(auth)).unwrap(),
@@ -540,6 +540,8 @@ struct MintOpts {
     hook_authority: Option<Pubkey>,
     hook_program: Option<Pubkey>,
     mint_authority_is_core: bool,
+    /// The Scaled UI Amount multiplier (1.0 when None).
+    multiplier: Option<f64>,
     pointer_authority: Option<Pubkey>,
     close_authority: bool,
     scaled_authority: Option<Pubkey>,
@@ -696,6 +698,8 @@ fn register_mint_rejects_each_misconfiguration() {
         (MintOpts { hook_program: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
         (MintOpts { hook_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
         (MintOpts { mint_authority_is_core: true, ..MintOpts::valid() }, "MintAuthorityIsCore"),
+        (MintOpts { multiplier: Some(1e-10), ..MintOpts::valid() }, "MultiplierOutOfRange"),
+        (MintOpts { multiplier: Some(2e9), ..MintOpts::valid() }, "MultiplierOutOfRange"),
         (MintOpts { pointer_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongMetadataPointer"),
         (MintOpts { close_authority: true, ..MintOpts::valid() }, "UnexpectedExtension"),
         (MintOpts { scaled_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongScaledUiConfig"),
