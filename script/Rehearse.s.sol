@@ -214,11 +214,7 @@ contract Rehearse is Script {
 
     function _queryConfiguredCompliance(string memory name) private view {
         Scenario memory scenario = _loadScenario(name);
-        queryCompliance(
-            _scenarioAddressOrZero(scenario, ".factory"),
-            _scenarioTargets(scenario),
-            _scenarioAddressOrZero(scenario, ".user")
-        );
+        queryCompliance(_scenarioAddressOrZero(scenario, ".factory"), _scenarioTargets(scenario));
     }
 
     function _buildConfiguredCompliance(string memory name, bool restore) private {
@@ -547,8 +543,8 @@ contract Rehearse is Script {
         _writeSingle(paused ? "pause-globally" : "unpause-globally", route, registry, abi.encodeWithSelector(selector));
     }
 
-    /// @notice Pass zero for factory to inspect existing tokens only, or zero for user to omit blocklist checks.
-    function queryCompliance(address factory, address[] memory tokens, address user) public view {
+    /// @notice Pass zero for factory to inspect existing tokens only.
+    function queryCompliance(address factory, address[] memory tokens) public view {
         _printBlock();
         if (factory != address(0)) {
             console.log("ScaledTokenFactory", factory);
@@ -557,14 +553,8 @@ contract Rehearse is Script {
         console.log("token count", tokens.length);
         for (uint256 i; i < tokens.length; ++i) {
             address token = tokens[i];
-            ComplianceRegistry registry = ComplianceRegistry(address(ScaledToken(token).compliance()));
             console.log("ScaledToken", token);
-            console.log("  compliance", address(registry));
-            if (user != address(0)) {
-                console.log("  user", user);
-                console.log("  blocked for token", registry.isBlocked(token, user));
-                console.log("  globally sanctioned", registry.isSanctioned(user));
-            }
+            console.log("  compliance", address(ScaledToken(token).compliance()));
         }
     }
 

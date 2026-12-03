@@ -134,7 +134,7 @@ contract RehearseTest is Test {
         _executeTimelockBatch(executionSafe, "");
         assertEq(factory.defaultCompliance(), address(replacement));
         assertEq(address(token.compliance()), address(replacement));
-        script.queryCompliance(address(factory), tokens, operator);
+        script.queryCompliance(address(factory), tokens);
     }
 
     function _timelockSupportsAnExternallyOwnedExecutor() private {

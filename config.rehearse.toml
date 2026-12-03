@@ -22,7 +22,6 @@ timelock_executor = "0x207E804758e28F2b3fD6E4219671B327100b82f8"
 unpause_safe = "0xe3fEF789853d850AA2A836716da5F3b110209c1b"
 # REHEARSAL_CLEANUP: Clear this address after restoring the rehearsal's compliance settings.
 new_compliance = "0x6ab19e060c779B1b16E31393ed0E770AB225c11a"
-compliance_test_user = "0x0000000000000000000000000000000000000000"
 
 # Confirm rollback addresses with the corresponding query before each rehearsal.
 original_issuer_implementation = "0x60c266231022ee0474e02f9a99f10ceb26d9f90b"
@@ -68,8 +67,6 @@ unpause_route = "unpause"
 [scenarios.compliance]
 factory = "factory"
 managed_tokens_from = "factory"
-# Uncomment after setting compliance_test_user to inspect the user's block and sanctions flags.
-# user = "compliance_test_user"
 
 [scenarios.compliance_factory]
 factory = "factory"
