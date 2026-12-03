@@ -12,10 +12,11 @@ original_compliance = "0x7dBe1DF58280CBb2BC6C3979EeaB56aE554F4619"
 admin_safe = "0x0000000000000000000000000000000000000000"
 factory_safe = "0x73d96e68D20CD88B138FDfc229c141D51eEBf726"
 upgrade_safe = "0x4F8b75692C8fbCD8E0F3b307a5af10A05315CC75"
+issuer_safe = "0x59e178DC7FbC3FF42B1acFFDb2FB174F40760A28"
 compliance_safe = "0x4F8eC987714a1d2eA5C1f1bc924f23c18A924434"
-mantle_eng_safe = "0x69E0cc792Af7cA5B8E6E0fA555D99c29D3009BdD"
 factory_timelock = "0x57bAc107608B55623771A7f1a3b7e54f0f888bAB"
 upgrade_timelock = "0x6B41c12440a49671Ea3102f72EABE7D2558aA5D1"
+issuer_timelock = "0xC874F48f06b072cD974259bc0969f91E3422E4Ac"
 compliance_timelock = "0xb6CeF75BE397FA0648C37FBD312C6B06a54372C7"
 timelock_executor = "0x207E804758e28F2b3fD6E4219671B327100b82f8"
 
@@ -47,7 +48,9 @@ timelock = "factory_timelock"
 executor = "timelock_executor"
 
 [routes.issuer]
-safe = "mantle_eng_safe"
+safe = "issuer_safe"
+timelock = "issuer_timelock"
+executor = "timelock_executor"
 
 [routes.upgrade]
 safe = "upgrade_safe"
