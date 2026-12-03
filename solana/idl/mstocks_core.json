@@ -124,6 +124,25 @@
           }
         },
         {
+          "name": "custody",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  117,
+                  115,
+                  116,
+                  111,
+                  100,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "mint"
         },
         {
@@ -1303,6 +1322,84 @@
       ]
     },
     {
+      "name": "set_custody",
+      "docs": [
+        "Compliance admin: names the custody wallet, the only owner a clawback may pay into."
+      ],
+      "discriminator": [
+        191,
+        208,
+        84,
+        4,
+        167,
+        131,
+        164,
+        46
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "compliance_admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "custody",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  117,
+                  115,
+                  116,
+                  111,
+                  100,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "owner",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "set_default_account_state",
       "docs": [
         "Admin-only policy switch: `frozen = true` makes new token accounts start frozen."
@@ -1610,14 +1707,6 @@
               }
             ]
           }
-        },
-        {
-          "name": "mint_authority",
-          "docs": [
-            "it is that key and what kind of account it is. It does not sign: a Squads vault proposes the",
-            "unregistration, and the authority may be a key the multisig cannot add as a signer."
-          ],
-          "optional": true
         }
       ],
       "args": []
@@ -1764,6 +1853,19 @@
       ]
     },
     {
+      "name": "Custody",
+      "discriminator": [
+        1,
+        184,
+        48,
+        81,
+        93,
+        131,
+        63,
+        145
+      ]
+    },
+    {
       "name": "MantleTokenIndex",
       "discriminator": [
         253,
@@ -1867,6 +1969,19 @@
         142,
         145,
         149
+      ]
+    },
+    {
+      "name": "CustodySet",
+      "discriminator": [
+        185,
+        58,
+        199,
+        235,
+        100,
+        209,
+        250,
+        245
       ]
     },
     {
@@ -2161,8 +2276,18 @@
     },
     {
       "code": 6029,
-      "name": "MintAuthorityNotAKey",
-      "msg": "Only a mint whose authority is a plain key can be unregistered, not a program address or a token multisig (the CCIP pool's)"
+      "name": "MintCanStillBeMinted",
+      "msg": "Only a mint with no mint authority, or held by the admin, can be unregistered"
+    },
+    {
+      "code": 6030,
+      "name": "NotCustody",
+      "msg": "Clawback must go to a token account of the configured custody owner"
+    },
+    {
+      "code": 6031,
+      "name": "ZeroCustodyOwner",
+      "msg": "Custody owner must not be the zero address"
     }
   ],
   "types": [
@@ -2319,6 +2444,38 @@
             "type": {
               "option": "pubkey"
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Custody",
+      "docs": [
+        "`[\"custody\"]`: the wallet whose token accounts are the only destination of a clawback, set by the",
+        "compliance admin. Without it a clawback cannot run."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CustodySet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
           }
         ]
       }

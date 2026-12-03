@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end run of the deployment scripts on a local validator:
 # start validator (mainnet Token-2022 + Core with a known upgrade authority) → init-core →
-# grant roles → create-mint (its mint authority → the admin) → schedule-multiplier → show-mint.
+# grant roles → create-mint (mint authority → the admin) → unregister cases → schedule-multiplier →
+# compliance (custody, freeze, clawback, pause) → metadata and policy switches.
 # Prerequisites: `anchor build`, `scripts/fetch-fixtures.sh`, `npm install`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -73,7 +74,7 @@ spl-token -u l --program-2022 authorize "$POOLED" mint "$MULTISIG" --authority "
 if npx tsx scripts/unregister-mint.ts --payer "$WORK/deployer.json" --admin "$WORK/admin.json" --mint "$POOLED" >"$WORK/out" 2>&1; then
   echo "UNEXPECTED: a mint the CCIP pool can mint into was unregistered (pool signer $POOL_SIGNER, multisig $MULTISIG)"
   spl-token -u l --program-2022 display "$POOLED" | grep -i "mint authority"; cat "$WORK/out"; exit 1; fi
-grep -q "the CCIP pool can mint" "$WORK/out" || { echo "UNEXPECTED refusal:"; cat "$WORK/out"; exit 1; }
+grep -q "holds the mint authority, not the admin" "$WORK/out" || { echo "UNEXPECTED refusal:"; cat "$WORK/out"; exit 1; }
 echo "   unregistering a mint held by the pool's multisig refused"
 echo "== escape hatch: the admin, the multisig's other member, moves the mint authority without the pool"
 if npx tsx scripts/move-mint-authority.ts --payer "$WORK/deployer.json" --admin "$WORK/compliance.json" --mint "$POOLED" --to "$(pk deployer)" >"$WORK/out" 2>&1; then
@@ -101,16 +102,28 @@ echo "== the admin cannot grant a compliance role"
 if npx tsx scripts/grant-role.ts --payer "$WORK/deployer.json" --admin "$WORK/admin.json" --role Freezer --member "$(pk user)" >/dev/null 2>&1; then
   echo "UNEXPECTED: the admin granted Freezer"; exit 1; fi
 
-echo "== mint to user, open custody account (dev only: the admin still holds the mint authority)"
+echo "== mint to user (dev only: the admin still holds the mint authority)"
 USER_ATA=$(npx tsx scripts/dev-mint-to.ts --payer "$WORK/deployer.json" --mint-authority "$WORK/admin.json" --mint "$MINT" --owner "$(pk user)" --amount 5000000000 | awk '/^ata: /{print $2}')
-CUSTODY_ATA=$(npx tsx scripts/dev-mint-to.ts --payer "$WORK/deployer.json" --mint-authority "$WORK/admin.json" --mint "$MINT" --owner "$(pk custody)" --amount 0 | awk '/^ata: /{print $2}')
+OTHER_ATA=$(npx tsx scripts/dev-mint-to.ts --payer "$WORK/deployer.json" --mint-authority "$WORK/admin.json" --mint "$MINT" --owner "$(pk ops)" --amount 0 | awk '/^ata: /{print $2}')
+
+echo "== custody wallet: named by the compliance admin only"
+if npx tsx scripts/set-custody.ts --payer "$WORK/deployer.json" --compliance-admin "$WORK/admin.json" --owner "$(pk custody)" >/dev/null 2>&1; then
+  echo "UNEXPECTED: the admin set the custody wallet"; exit 1; fi
+if npx tsx scripts/clawback.ts --payer "$WORK/deployer.json" --compliance-admin "$WORK/compliance.json" --mint "$MINT" --source "$USER_ATA" --amount 1 >"$WORK/out" 2>&1; then
+  echo "UNEXPECTED: clawback without a custody wallet"; exit 1; fi
+grep -q "no custody wallet" "$WORK/out" || { echo "UNEXPECTED refusal:"; cat "$WORK/out"; exit 1; }
+npx tsx scripts/set-custody.ts --payer "$WORK/deployer.json" --compliance-admin "$WORK/compliance.json" --owner "$(pk custody)"
+npx tsx scripts/set-custody.ts --payer "$WORK/deployer.json" --compliance-admin "$WORK/compliance.json" --owner "$(pk custody)" | grep -q "already" || { echo "FAIL: set-custody re-run"; exit 1; }
 
 echo "== blacklist user: freeze every account of the wallet"
 npx tsx scripts/freeze.ts --operator "$WORK/ops.json" --mint "$MINT" --owner "$(pk user)"
 npx tsx scripts/show-account.ts --account "$USER_ATA"
 
-echo "== clawback 2 tokens to custody (source stays frozen)"
-npx tsx scripts/clawback.ts --payer "$WORK/deployer.json" --compliance-admin "$WORK/compliance.json" --mint "$MINT" --source "$USER_ATA" --destination "$CUSTODY_ATA" --amount 2000000000
+echo "== clawback 2 tokens to custody (source stays frozen; the custody wallet's account is created on the way)"
+if npx tsx scripts/clawback.ts --payer "$WORK/deployer.json" --compliance-admin "$WORK/compliance.json" --mint "$MINT" --source "$USER_ATA" --destination "$OTHER_ATA" --amount 1 >"$WORK/out" 2>&1; then
+  echo "UNEXPECTED: clawback paid into a wallet other than custody"; exit 1; fi
+grep -q "not the custody wallet" "$WORK/out" || { echo "UNEXPECTED refusal:"; cat "$WORK/out"; exit 1; }
+CUSTODY_ATA=$(npx tsx scripts/clawback.ts --payer "$WORK/deployer.json" --compliance-admin "$WORK/compliance.json" --mint "$MINT" --source "$USER_ATA" --amount 2000000000 | tee /dev/stderr | awk '/^custody wallet /{print $NF}')
 npx tsx scripts/show-account.ts --account "$USER_ATA"
 npx tsx scripts/show-account.ts --account "$CUSTODY_ATA"
 

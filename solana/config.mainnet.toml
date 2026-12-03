@@ -42,3 +42,6 @@ pauser = []                  # RWA-Bycustody, as Mantle EOA6 (PAUSE_ROLE)
 unpauser = []                # Squads mirroring multisig 5, no time lock (UNPAUSE_ROLE)
 freezer = []                 # Mantle compliance backend KMS, as Mantle EOA5 (ComplianceRegistry OPS_ROLE)
 unfreezer = []               # same key as freezer
+
+[compliance]
+custody = ""                 # the only wallet clawback pays into (Core's set_custody, signed by the compliance admin); a Squads multisig is stored as its vault

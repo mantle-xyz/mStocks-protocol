@@ -74,10 +74,10 @@ pub fn register_mint(ctx: Context<RegisterMint>, mantle_token: [u8; 20]) -> Resu
 
 /// Undoes a registration made in error (wrong mint or wrong Mantle token), so it can be registered
 /// again correctly. Only while the mint has no supply: once tokens exist, Core must keep operating
-/// it (freeze, pause, clawback all require the registration). And only while its mint authority is
-/// the admin (from registration until the CCIP pool's multisig takes it) or a plain key: once the
-/// CCIP pool can mint (its signer holds the authority, directly or through a token multisig), the
-/// pool could mint into the mint after it left Core, so a CCIP-connected mint stays registered.
+/// it (freeze, pause, clawback all require the registration). And only while nobody but the admin
+/// can mint into it: the mint authority is the admin (from registration until the CCIP pool's
+/// multisig takes it) or none. Once the CCIP pool can mint, directly or through a token multisig, it
+/// could mint into the mint after it left Core, so a CCIP-connected mint stays registered.
 #[derive(Accounts)]
 pub struct UnregisterMint<'info> {
     #[account(mut)]
@@ -97,10 +97,6 @@ pub struct UnregisterMint<'info> {
         constraint = mantle_index.mint == mint.key() @ CoreError::MintMismatch,
     )]
     pub mantle_index: Account<'info, MantleTokenIndex>,
-    /// CHECK: the mint's current mint authority, required when it has one; the handler checks that
-    /// it is that key and what kind of account it is. It does not sign: a Squads vault proposes the
-    /// unregistration, and the authority may be a key the multisig cannot add as a signer.
-    pub mint_authority: Option<UncheckedAccount<'info>>,
 }
 
 pub fn unregister_mint(ctx: Context<UnregisterMint>) -> Result<()> {
@@ -110,17 +106,12 @@ pub fn unregister_mint(ctx: Context<UnregisterMint>) -> Result<()> {
         (base.supply, Option::<Pubkey>::from(base.mint_authority))
     };
     require!(supply == 0, CoreError::MintHasSupply);
-    // The admin, the signer here, holds a new mint's authority; its vault is a program address, so it
-    // is accepted as it is rather than by the plain-key test below.
-    if let Some(authority) = mint_authority.filter(|authority| *authority != ctx.accounts.config.admin) {
-        let account = ctx.accounts.mint_authority.as_ref().ok_or(CoreError::MintAuthorityNotAKey)?;
-        require_keys_eq!(account.key(), authority, CoreError::MintAuthorityNotAKey);
-        // A program address (the CCIP pool's signer) is off the curve, and a token multisig (which
-        // can include the pool's signer, the CCIP setup mStocks uses) is an account of a token
-        // program; only a key that signs for itself may hold the authority of an unregistered mint.
-        let token_multisig = *account.owner == spl_token_2022::ID || *account.owner == anchor_spl::token::ID;
-        require!(authority.is_on_curve() && !token_multisig, CoreError::MintAuthorityNotAKey);
-    }
+    // The admin is the signer here and the only holder registration allows; anyone else (the CCIP
+    // pool's signer or its multisig, or any key the admin handed the authority to) could still mint.
+    require!(
+        mint_authority.is_none_or(|authority| authority == ctx.accounts.config.admin),
+        CoreError::MintCanStillBeMinted
+    );
     emit!(MintUnregistered { mint: ctx.accounts.mint.key(), mantle_token: ctx.accounts.mint_state.mantle_token });
     Ok(())
 }
@@ -158,6 +149,12 @@ fn validate_mint(mint_info: &AccountInfo, authority: &Pubkey, hook_authority: &P
 
     let scaled = mint.get_extension::<ScaledUiAmountConfig>().map_err(|_| CoreError::WrongScaledUiConfig)?;
     require!(is_authority(Option::<Pubkey>::from(scaled.authority)), CoreError::WrongScaledUiConfig);
+    // The initial multiplier within schedule_multiplier's bounds (1e-9x .. 1e9x).
+    let in_bounds = |m: f64| (MULTIPLIER_MIN_F64..=MULTIPLIER_MAX_F64).contains(&m);
+    require!(
+        in_bounds(f64::from(scaled.multiplier)) && in_bounds(f64::from(scaled.new_multiplier)),
+        CoreError::MultiplierOutOfRange
+    );
 
     let pausable = mint.get_extension::<PausableConfig>().map_err(|_| CoreError::WrongPausableConfig)?;
     require!(is_authority(Option::<Pubkey>::from(pausable.authority)), CoreError::WrongPausableConfig);

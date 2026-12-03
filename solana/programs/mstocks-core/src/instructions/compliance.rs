@@ -9,7 +9,7 @@ use anchor_spl::token_2022::{
 };
 
 use crate::errors::CoreError;
-use crate::events::{ClawedBack, Frozen, Thawed};
+use crate::events::{ClawedBack, CustodySet, Frozen, Thawed};
 use crate::state::*;
 use crate::token2022::{self, Authority};
 
@@ -88,12 +88,15 @@ fn set_frozen<'info>(
 
 /// Clawback moves a holder's tokens without their signature, so it is not an operations role: the
 /// compliance admin (a Squads multisig with a time lock, like Mantle's multisig 4) signs it
-/// directly. In practice the account is frozen first (instantly, by the Freezer), then clawed back.
+/// directly, and only into a token account of the custody wallet it configured (`set_custody`). In
+/// practice the account is frozen first (instantly, by the Freezer), then clawed back.
 #[derive(Accounts)]
 pub struct Clawback<'info> {
     pub compliance_admin: Signer<'info>,
     #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = compliance_admin @ CoreError::NotComplianceAdmin)]
     pub config: Account<'info, Config>,
+    #[account(seeds = [CUSTODY_SEED], bump = custody.bump)]
+    pub custody: Account<'info, Custody>,
     /// CHECK: registered Token-2022 mint (enforced by `mint_state` seeds).
     #[account(owner = spl_token_2022::ID)]
     pub mint: UncheckedAccount<'info>,
@@ -102,7 +105,7 @@ pub struct Clawback<'info> {
     /// CHECK: token account of `mint`, checked in the handler.
     #[account(mut, owner = spl_token_2022::ID, constraint = source.key() != destination.key() @ CoreError::SameAccount)]
     pub source: UncheckedAccount<'info>,
-    /// CHECK: custody token account of `mint`, checked in the handler.
+    /// CHECK: a token account of `mint` owned by the custody wallet, checked in the handler.
     #[account(mut, owner = spl_token_2022::ID)]
     pub destination: UncheckedAccount<'info>,
     /// CHECK: signer PDA holding the freeze authority and the permanent delegate.
@@ -113,7 +116,8 @@ pub struct Clawback<'info> {
 
 /// Moves `amount` from `source` to a custody `destination` as the permanent delegate. A frozen
 /// account cannot be debited even by the permanent delegate, so the source is thawed, debited and
-/// frozen again within this one instruction; it always ends frozen.
+/// frozen again within this one instruction; it always ends frozen. The destination must belong to
+/// the custody wallet, so a mistyped address in an approved proposal cannot send tokens elsewhere.
 pub fn clawback(ctx: Context<Clawback>, amount: u64) -> Result<()> {
     let mint = ctx.accounts.mint.to_account_info();
     let source = ctx.accounts.source.to_account_info();
@@ -123,7 +127,8 @@ pub fn clawback(ctx: Context<Clawback>, amount: u64) -> Result<()> {
     let authority = Authority { account: &authority_info, bump: ctx.accounts.config.authority_bump };
 
     let source_was_frozen = account_state(&source, mint.key)? == AccountState::Frozen;
-    account_state(&destination, mint.key)?;
+    let (_, destination_owner) = token_account(&destination, mint.key)?;
+    require_keys_eq!(destination_owner, ctx.accounts.custody.owner, CoreError::NotCustody);
     let decimals = {
         let data = mint.try_borrow_data()?;
         StateWithExtensions::<Mint>::unpack(&data)?.base.decimals
@@ -150,11 +155,37 @@ fn target_state(frozen: bool) -> AccountState {
     }
 }
 
-/// Returns the state of a Token-2022 token account after checking it belongs to `mint`.
-fn account_state(account: &AccountInfo, mint: &Pubkey) -> Result<AccountState> {
+/// The state and owner of a Token-2022 token account, after checking it belongs to `mint`.
+fn token_account(account: &AccountInfo, mint: &Pubkey) -> Result<(AccountState, Pubkey)> {
     require_keys_eq!(*account.owner, spl_token_2022::ID, CoreError::NotToken2022);
     let data = account.try_borrow_data()?;
     let token = StateWithExtensions::<TokenAccount>::unpack(&data)?;
     require_keys_eq!(token.base.mint, *mint, CoreError::MintMismatch);
-    Ok(token.base.state)
+    Ok((token.base.state, token.base.owner))
+}
+
+fn account_state(account: &AccountInfo, mint: &Pubkey) -> Result<AccountState> {
+    token_account(account, mint).map(|(state, _)| state)
+}
+
+/// The compliance admin names the custody wallet; from then on a clawback can only pay into its
+/// token accounts. Changing it is the same multisig decision as a clawback. In a Squads proposal the
+/// vault pays the account's rent, as for a role.
+#[derive(Accounts)]
+pub struct SetCustody<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub compliance_admin: Signer<'info>,
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = compliance_admin @ CoreError::NotComplianceAdmin)]
+    pub config: Account<'info, Config>,
+    #[account(init_if_needed, payer = payer, space = 8 + Custody::INIT_SPACE, seeds = [CUSTODY_SEED], bump)]
+    pub custody: Account<'info, Custody>,
+    pub system_program: Program<'info, System>,
+}
+
+pub fn set_custody(ctx: Context<SetCustody>, owner: Pubkey) -> Result<()> {
+    require!(owner != Pubkey::default(), CoreError::ZeroCustodyOwner);
+    ctx.accounts.custody.set_inner(Custody { owner, bump: ctx.bumps.custody });
+    emit!(CustodySet { owner });
+    Ok(())
 }

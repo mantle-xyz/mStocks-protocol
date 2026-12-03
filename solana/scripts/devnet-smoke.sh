@@ -58,13 +58,15 @@ echo "== schedule-multiplier (1.5x in 10 minutes)"
 npx tsx scripts/schedule-multiplier.ts --scheduler "$KEYS/scheduler.json" --mint "$MINT" \
   --multiplier-1e18 1500000000000000000 --effective-at $(( $(date +%s) + 600 ))
 
-echo "== mint to user, open custody account (the admin is still the mint authority)"
+echo "== mint to user (the admin is still the mint authority)"
 USER_ATA=$(npx tsx scripts/dev-mint-to.ts --payer "$DEPLOYER" --mint-authority "$KEYS/admin.json" --mint "$MINT" --owner "$(pk user)" --amount 5000000000 | awk '/^ata: /{print $2}')
-CUSTODY_ATA=$(npx tsx scripts/dev-mint-to.ts --payer "$DEPLOYER" --mint-authority "$KEYS/admin.json" --mint "$MINT" --owner "$(pk custody)" --amount 0 | awk '/^ata: /{print $2}')
 
-echo "== blacklist user → clawback 2 → thaw"
+echo "== custody wallet (set once; a re-run leaves it)"
+npx tsx scripts/set-custody.ts --payer "$DEPLOYER" --compliance-admin "$KEYS/compliance-admin.json" --owner "$(pk custody)"
+
+echo "== blacklist user → clawback 2 into custody → thaw"
 npx tsx scripts/freeze.ts --operator "$KEYS/ops.json" --mint "$MINT" --owner "$(pk user)"
-npx tsx scripts/clawback.ts --payer "$DEPLOYER" --compliance-admin "$KEYS/compliance-admin.json" --mint "$MINT" --source "$USER_ATA" --destination "$CUSTODY_ATA" --amount 2000000000
+CUSTODY_ATA=$(npx tsx scripts/clawback.ts --payer "$DEPLOYER" --compliance-admin "$KEYS/compliance-admin.json" --mint "$MINT" --source "$USER_ATA" --amount 2000000000 | tee /dev/stderr | awk '/^custody wallet /{print $NF}')
 npx tsx scripts/show-account.ts --account "$USER_ATA"
 npx tsx scripts/show-account.ts --account "$CUSTODY_ATA"
 npx tsx scripts/freeze.ts --operator "$KEYS/ops.json" --mint "$MINT" --owner "$(pk user)" --thaw

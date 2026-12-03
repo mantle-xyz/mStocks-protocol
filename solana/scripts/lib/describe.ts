@@ -10,7 +10,7 @@ const dec = getAddressDecoder();
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const u64 = (b: Uint8Array, o: number) => new DataView(b.buffer, b.byteOffset + o, 8).getBigUint64(0, true);
 const ROLES: string[] = idl.types.find((t: { name: string }) => t.name === "Role").type.variants.map((v: { name: string }) => v.name);
-const WELL_KNOWN = new Set(["config", "authority", "system_program", "token_program", "role_entry", "mint_state", "mantle_index"]);
+const WELL_KNOWN = new Set(["config", "authority", "system_program", "token_program", "role_entry", "mint_state", "mantle_index", "custody"]);
 
 type IdlIx = { name: string; discriminator: number[]; accounts: { name: string }[]; args: { name: string; type: unknown }[] };
 const coreByDisc = new Map<string, IdlIx>(idl.instructions.map((i: IdlIx) => [hex(Uint8Array.from(i.discriminator)), i]));
@@ -29,6 +29,8 @@ function coreArgs(name: string, data: Uint8Array): string {
     case "propose_admin":
     case "propose_compliance_admin":
       return `new ${dec.decode(a.subarray(0, 32))}`;
+    case "set_custody":
+      return `custody wallet ${dec.decode(a.subarray(0, 32))}`;
     default:
       return a.length ? `args ${hex(a)}` : "";
   }

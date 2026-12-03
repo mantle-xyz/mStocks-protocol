@@ -37,3 +37,6 @@ pauser = ["6UXYYhJpM7uhjzdKzJYmBPyAbN9ZU9yS3Fpf3tZKbMbm"]
 unpauser = ["6UXYYhJpM7uhjzdKzJYmBPyAbN9ZU9yS3Fpf3tZKbMbm"]
 freezer = ["6UXYYhJpM7uhjzdKzJYmBPyAbN9ZU9yS3Fpf3tZKbMbm", "313TxhxGx1G92mni17ehDnw6pfX7k9ecu7rLWbc4uJqE"]
 unfreezer = ["6UXYYhJpM7uhjzdKzJYmBPyAbN9ZU9yS3Fpf3tZKbMbm", "313TxhxGx1G92mni17ehDnw6pfX7k9ecu7rLWbc4uJqE"]
+
+[compliance]
+custody = "AsGH2WJYAtHfRNoSepTgCEq1vezBRcZ58w3swKgS8K8r"   # devnet test key (custody.json of devnet-smoke.sh)

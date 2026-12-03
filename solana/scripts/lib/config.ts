@@ -1,6 +1,6 @@
 // Network configuration. NETWORK=mainnet|testnet selects config.<network>.toml (NETWORK may also be a
 // path to a .toml file, for rehearsals): [solana] and [mantle] hold each chain's endpoints and CCIP
-// contracts, [program] / [admins] / [roles] the deployment. The scripts take addresses,
+// contracts, [program] / [admins] / [roles] / [compliance] the deployment. The scripts take addresses,
 // selectors and endpoints from it, and a command-line value overrides it. The bash scripts read the
 // same file through lib/config.sh. Without NETWORK the scripts are in local mode:
 // every address comes from the command line and the RPC defaults to a local validator.
@@ -25,6 +25,8 @@ export type Config = {
   program: { id: string; min_notice_seconds: number; max_horizon_seconds: number };
   admins: { upgrade_authority: string; admin: string; compliance_admin: string; hook_authority: string };
   roles: Record<string, string[]>;
+  /** custody: the wallet a clawback pays into (Core's set_custody). */
+  compliance?: { custody?: string };
 };
 
 export const NETWORK = process.env.NETWORK || undefined;

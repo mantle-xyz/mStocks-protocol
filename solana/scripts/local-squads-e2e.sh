@@ -9,11 +9,12 @@
 # Covers: a practice memo proposal; program.ts deploy / idl / handoff / upgrade / verify (program bytes and IDL; the IDL
 # created, replaced, shrunk, recovered from an unfinished upload, created through the upgrade
 # multisig), init-core and sync-roles from the config (grants split over two compliance proposals,
-# a revoke), check-config, a mint (its mint authority the admin multisig's vault, which mints
-# through a proposal), resume by the unpauser multisig, clawback by the compliance multisig,
-# unregister by the admin multisig, the mint authority handed to a 1-of-2 Token-2022 multisig and
-# taken back (escape hatch) by the admin multisig, and the negative cases (below threshold,
-# non-member, inside the time lock, wrong admin, handoff before init, old upgrade key).
+# a revoke), the custody wallet by the compliance multisig, check-config, a mint (its mint authority
+# the admin multisig's vault, which mints through a proposal), resume by the unpauser multisig,
+# clawback into custody by the compliance multisig, unregister by the admin multisig, the mint
+# authority handed to a 1-of-2 Token-2022 multisig and taken back (escape hatch) by the admin
+# multisig, and the negative cases (below threshold, non-member, inside the time lock, wrong admin,
+# handoff before init, old upgrade key).
 # Prerequisites: `anchor build`, `scripts/fetch-fixtures.sh`, `npm install`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -99,6 +100,8 @@ pauser = ["$(pk pauser)"]
 unpauser = ["$UNPAUSER_MS"]
 freezer = ["$(pk kms)", "$(pk f1)", "$(pk f2)", "$(pk f3)"]
 unfreezer = ["$(pk kms)", "$(pk f4)", "$(pk f5)", "$(pk f6)"]
+[compliance]
+custody = "$(pk custody)"
 EOF
 # DEPLOYER as an inline base58 private key (a keypair file path works the same way).
 b58key() { python3 -I -c 'import sys, json
@@ -147,6 +150,9 @@ grep -E "change|  [0-9]\. " "$WORK/sync" | cut -c1-150
 A=$(imp admin "admin roles" "$WORK/sync"); C=$(imp_all compliance_admin "compliance roles" "$WORK/sync")
 [ -n "$A" ] && [ "$(echo "$C" | wc -l)" -eq 2 ] || fail "sync-roles proposals (want 1 admin, 2 compliance: $A / $C)"
 echo "   compliance grants split over proposals $(echo $C)"
+# The custody wallet (from the config) in the same round: the compliance multisig's vault pays the rent.
+ts scripts/set-custody.ts >"$WORK/sc"; grep -E "^custody|^  1\. " "$WORK/sc" | cut -c1-150
+C="$C $(imp compliance_admin "set_custody" "$WORK/sc")"
 expect_fail "execute with 1/2 approvals" "InvalidProposalStatus" \
   npx tsx scripts/squads.ts execute --multisig admin --index "$A" --member "$WORK/m3.json"
 expect_fail "approve by a non-member" "NotAMember" \
@@ -194,7 +200,6 @@ USER_ATA=$(awk '/^ata: /{print $2}' "$WORK/p")
 MT=$(imp admin "mint 5000000000" "$WORK/p"); approve admin "$MT"; after_time_lock "$TL"; execute admin "$MT"
 spl-token -u "$LOCAL" --program-2022 balance --address "$USER_ATA" | grep -qx 5 || fail "user balance"
 echo "   minted 5 through the admin multisig"
-CUSTODY_ATA=$(spl-token -u "$LOCAL" --program-2022 create-account "$MINT" --owner "$(pk custody)" --fee-payer "$D" | awk '/^Creating account /{print $3}')
 
 echo "== pause (pauser key) → resume through the unpauser multisig from the config"
 ts scripts/pause.ts --operator "$WORK/pauser.json" --mint "$MINT" | grep -E "^pause"
@@ -202,10 +207,11 @@ ts scripts/pause.ts --mint "$MINT" --resume >"$WORK/p"; P=$(imp unpauser "resume
 ts scripts/show-mint.ts --mint "$MINT" | grep "^PausableConfig" | grep -q '"paused":false' || fail "still paused"
 echo "   resumed"
 
-echo "== clawback through the compliance multisig (after a kms freeze)"
+echo "== clawback into custody through the compliance multisig (after a kms freeze)"
 ts scripts/freeze.ts --operator "$WORK/kms.json" --mint "$MINT" --owner "$(pk user)" | grep -E "^freeze" | head -1
-ts scripts/clawback.ts --mint "$MINT" --source "$USER_ATA" --destination "$CUSTODY_ATA" --amount 2000000000 >"$WORK/p"
-grep -E "^  1\. " "$WORK/p" | cut -c1-160
+ts scripts/clawback.ts --mint "$MINT" --source "$USER_ATA" --amount 2000000000 >"$WORK/p"
+CUSTODY_ATA=$(awk '/^custody wallet /{print $NF}' "$WORK/p")
+grep -E "^custody|^  [0-9]\. " "$WORK/p" | cut -c1-160
 CB=$(imp compliance_admin "clawback" "$WORK/p")
 approve compliance_admin "$CB"; after_time_lock "$TL"; execute compliance_admin "$CB"
 spl-token -u "$LOCAL" --program-2022 balance --address "$CUSTODY_ATA" | grep -qx 2 || fail "custody balance"
