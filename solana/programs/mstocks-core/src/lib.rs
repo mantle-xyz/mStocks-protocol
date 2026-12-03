@@ -102,6 +102,11 @@ pub mod mstocks_core {
         instructions::compliance::clawback(ctx, amount)
     }
 
+    /// Compliance admin: names the custody wallet, the only owner a clawback may pay into.
+    pub fn set_custody(ctx: Context<SetCustody>, owner: Pubkey) -> Result<()> {
+        instructions::compliance::set_custody(ctx, owner)
+    }
+
     /// Admin-only policy switch: `frozen = true` makes new token accounts start frozen.
     pub fn set_default_account_state(ctx: Context<SetDefaultAccountState>, frozen: bool) -> Result<()> {
         instructions::account_state::set_default_account_state(ctx, frozen)

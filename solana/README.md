@@ -55,6 +55,7 @@ Sepolia) hold everything that is not a secret, with the same keys in both:
 | `[mantle]` | chain id, public RPC, Mantle's CCIP chain selector, Router, RMN, TokenAdminRegistry, RegistryModuleOwnerCustom, the expected token admin (multisig 1's timelock) and the pool owner (multisig 1's Safe) |
 | `[program]`, `[admins]`, `[roles]` | program id and limits, the Squads multisigs, the role holders |
 | `[ccip]` | the Solana CCIP token admin and pool owner (the admin's Squads) |
+| `[compliance]` | the custody wallet, the only owner a clawback pays into (`set-custody.ts`) |
 
 `NETWORK=mainnet|testnet` selects one, for the TypeScript scripts (`lib/config.ts`) and the Mantle
 bash scripts (`lib/config.sh`) alike; a command-line value still overrides it. A network-specific
@@ -79,7 +80,7 @@ Commands that work from the config alone:
 | `program.ts build` / `deploy` / `verify` / `handoff` / `upgrade` / `idl` | `DEPLOYER` (or `--deployer <kp>`) signs. Build and test; first deployment with the IDL uploaded; verify the program bytes and the IDL; upgrade authority → the upgrade multisig (only after `init-core`); upgrade: program buffer and, when the IDL changed, an IDL buffer handed to the vault, then one base58 transaction message for the Squads app that upgrades the program and replaces (or creates) the IDL; `idl` updates the IDL alone. `upgrade` and `idl` check the Squads message fits before spending anything |
 | `init-core.ts` | Initialize with the config's admins and hook authority, signed by `DEPLOYER` (or `--upgrade-authority <kp>`) |
 | `sync-roles.ts [--dry-run]` | Grant every configured role holder that is missing and revoke every holder not configured, one transaction or Squads action per admin (split into `1/n`, `2/n`, … when too large; import each) |
-| `check-config.ts` | Config vs chain: admins, upgrade authority, every role holder |
+| `check-config.ts` | Config vs chain: admins, custody wallet, upgrade authority, every role holder |
 | `create-mint.ts --payer <kp> --mantle-token <0x..> --uri <uri>` | Name, symbol, ISIN and initial multiplier read from the Mantle token |
 | `check-stock.ts --mint <mint>` | Every check of a launched stock: authorities, CCIP admin and pool owner, Mantle verify, multiplier, supply |
 | `squads.ts … --multisig admin` | Config names for multisigs: `admin`, `compliance_admin`, `upgrade_authority`, `unpauser`, `ccip_admin` |
@@ -106,10 +107,10 @@ ccip-handoff's `--to`) accept:
   members approve it with their Ledgers, and it is executed after the multisig's time lock;
 - any other address (e.g. the vault itself): the same, with that address as signer.
 
-Addresses stored as signers (`init-core.ts` admins and hook authority, `create-mint.ts
---hook-authority`, a role `--member`, `check-config.ts` config entries) are converted the same
-way: a multisig account becomes its vault, since a multisig account cannot sign and storing one
-would brick that authority. In a proposal the vault also pays rent, so keep some SOL in each vault.
+Addresses stored as signers or owners (`init-core.ts` admins and hook authority, `create-mint.ts
+--hook-authority`, a role `--member`, `set-custody.ts --owner`, `check-config.ts` config entries)
+are converted the same way: a multisig account becomes its vault, since a multisig account cannot
+sign and storing one would brick that authority. In a proposal the vault also pays rent, so keep some SOL in each vault.
 
 ```bash
 NETWORK=mainnet tsx scripts/grant-role.ts --role MintRegistrar --member <registrar>
@@ -134,11 +135,11 @@ and Program Metadata programs (`scripts/fetch-fixtures.sh` dumps them).
 | `check-stock.ts` | — | Every check of one launched stock against the config, PASS / FAIL |
 | `init-core.ts` | Program upgrade authority | One-time setup: admin (Squads, Mantle multisig 1's role), compliance admin (Squads, multisig 4's role) and hook authority (Squads). On mainnet: deploy with the deployer as upgrade authority, run this, then transfer the upgrade authority to the upgrade multisig's vault (Squads, 24 h time lock). Pass multisig addresses; they are stored as their vaults. On mainnet anything but a Squads multisig is refused (initialize runs once), and each multisig's threshold and time lock are printed |
 | `grant-role.ts` | Admin or compliance admin | Grant a role. The admin grants `MultiplierScheduler`, `MetadataOps`, `MintRegistrar`; the compliance admin grants `Pauser`, `Unpauser`, `Freezer`, `Unfreezer`. The script checks on chain that `--admin` governs the role before it sends or proposes (with a multisig, Core would only reject it when the proposal executes) |
-| `create-mint.ts` | Deployer + `MintRegistrar` (`--registrar`, defaults to the deployer) | Create a mint with all extensions and metadata (incl. ISIN) and `register_mint` it, in one transaction (all or nothing; about 1130 bytes when the registrar is the payer, so keep the URI short). A Mantle token can be registered for one mint only. The initial multiplier must follow `schedule_multiplier`'s rules ([1e9, 1e27], at most 15 significant digits). The instructions come from `lib/mint.ts`, the backend's reference; `--dry-run` prints them byte for byte and sends nothing |
+| `create-mint.ts` | Deployer + `MintRegistrar` (`--registrar`, defaults to the deployer) | Create a mint with all extensions and metadata (incl. ISIN) and `register_mint` it, in one transaction (all or nothing; about 1130 bytes when the registrar is the payer, so keep the URI short). A Mantle token can be registered for one mint only. The initial multiplier must follow `schedule_multiplier`'s rules ([1e9, 1e27], at most 15 significant digits; Core checks the range again). The instructions come from `lib/mint.ts`, the backend's reference; `--dry-run` prints them byte for byte and sends nothing |
 | `unregister-mint.ts` | Admin | Undo a registration made in error (wrong mint or Mantle token) so it can be redone; only while the mint's supply is 0 and it has no mint authority or the admin holds it (another key hands it to the admin first): never once the CCIP pool's multisig (or any other key) can mint into it |
 | `schedule-multiplier.ts` | `MultiplierScheduler` | Schedule the same `(multiplier, effectiveAt)` sent to Mantle |
 | `check-multiplier.ts` | — | Reconcile each mint's multiplier with its Mantle `ScaledToken` (address read from Core); exits 1 on mismatch for alerting. Needs `MANTLE_RPC_URL` |
-| `check-config.ts` | — | Check a deployment against `config.mainnet.toml` / `config.testnet.toml`: admins, hook authority, notice and horizon, the program's upgrade authority, and every role's holders (no missing, no extra; the retired Clawback has none). Exits 1 on a problem. Listing holders needs `getProgramAccounts` (`--roles-rpc`) |
+| `check-config.ts` | — | Check a deployment against `config.mainnet.toml` / `config.testnet.toml`: admins, hook authority, notice and horizon, the custody wallet, the program's upgrade authority, and every role's holders (no missing, no extra; the retired Clawback has none). Exits 1 on a problem. Listing holders needs `getProgramAccounts` (`--roles-rpc`) |
 | `check-supply.ts` | — | Check each mint's Solana supply against the tokens locked in its Mantle pool (token from Core, pool from `--registry`, the Mantle TokenAdminRegistry); exits 1 if Solana holds more than is locked. Needs `MANTLE_RPC_URL` |
 | `ccip-mantle-setup.sh` | Deployer, then the multisigs | Mantle side of CCIP for one token: `deploy` the LockRelease pool (pinned CCIP 1.6.4) and point it at Solana; `multisig` writes Safe Transaction Builder files for the token admin's timelock (CCIP admin registration, `setPool`) and the pool owner — when the pool owner is a proposer of that timelock (multisig 1's Safe), its acceptance is in the schedule file, so the Safe signs twice; `verify` (also checks the token admin against `[mantle].token_admin` and the pool owner against `[mantle].pool_owner`, so a pool the multisig has not accepted yet fails). `deploy --pool <pool>` continues a run that stopped after deploying the pool. Network constants and the default pool owner come from the config; `NETWORK` is required. Key files (here and in `ccip-send-evm.sh`, `ccip-manual-exec-evm.sh`) may be a Foundry keystore (password file in `ETH_PASSWORD`, else asked for), which keeps the key out of the process arguments; prefer it on mainnet (chain 5000) over a raw hex key file, which draws a warning there |
 | `ccip-handoff.ts` | Deployer, then Squads | Hand a mint's CCIP token admin and BurnMint pool ownership to the Squads vault: proposes, then signs the acceptance (keypair) or prints both acceptances as one base58 transaction message for the Squads app (multisig address). `ccip-register.ts --handoff-to` does the same; re-run this to confirm the handoff |
@@ -153,12 +154,13 @@ and Program Metadata programs (`scripts/fetch-fixtures.sh` dumps them).
 | `pause.ts` | `Pauser` / `Unpauser` (`--resume`) | Pause or resume one mint (the mainnet Unpauser is a multisig: `--resume` prints the base58 for the Squads app) |
 | `pause-all.ts` | `Pauser` | Emergency pause of every registered mint, 8 per transaction (`--dry-run` lists them; `--mints` if the RPC rejects `getProgramAccounts`: unregistered entries are skipped). A failed batch does not stop the others; exit code 1 if any mint is left unpaused |
 | `freeze.ts` | `Freezer` / `Unfreezer` (`--thaw`) | Freeze or thaw token accounts, 20 per transaction; `--owner <wallet>` finds every account the wallet holds for the mint (what the backend does on blacklisting) |
-| `clawback.ts` | Compliance admin (`--compliance-admin`; a Squads multisig creates a proposal) | Move tokens from an account to custody as permanent delegate; the source ends frozen. Freeze the account first |
+| `set-custody.ts` | Compliance admin (a Squads multisig creates a proposal) | Name the custody wallet (`--owner`, default the config's `compliance.custody`), the only owner a clawback may pay into; a Squads multisig is stored as its vault |
+| `clawback.ts` | Compliance admin (`--compliance-admin`; a Squads multisig creates a proposal) | Move tokens from an account into the custody wallet as permanent delegate (`--destination` defaults to its token account, created when missing; Core refuses any other owner); the source ends frozen. Freeze the account first |
 | `update-metadata.ts` | `MetadataOps` | Update name / symbol / uri / any key (e.g. isin); tops up the mint's rent first; refuses a symbol Mantle would reject |
 | `revoke-role.ts` | Admin or compliance admin | Revoke a role (the admin that governs it) |
 | `set-default-account-state.ts` | Admin | Compliance policy switch: new token accounts start frozen (`--frozen`) or usable (default) |
 | `squads.ts` | Anyone / test members | `status` (members, threshold, time lock, recent proposals); `memo` (a practice proposal: the vault signs a Memo and nothing changes, so members can try the import and their Ledgers first; on devnet use backup.app.squads.so, app.squads.so is mainnet only). For test multisigs with key-file members: `create`, `propose --base58` (import as the Squads app does), `approve` / `reject` / `execute` |
-| `local-squads-e2e.sh` | — | Runbook rehearsal with real Squads multisigs on a local validator: init, roles (a split sync), check-config, resume, clawback, unregister, moving the mint authority out of its multisig, the IDL (direct, interrupted upload, created by the vault), a program upgrade, and the negative cases |
+| `local-squads-e2e.sh` | — | Runbook rehearsal with real Squads multisigs on a local validator: init, roles (a split sync), the custody wallet, check-config, resume, clawback into custody, unregister, moving the mint authority out of its multisig, the IDL (direct, interrupted upload, created by the vault), a program upgrade, and the negative cases |
 | `show-mint.ts` / `show-account.ts` | — | Print a mint's configuration / a token account's balance and state |
 | `dev-mint-to.ts` | Mint authority | Local/devnet only: mint before the CCIP handoff |
 

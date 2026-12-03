@@ -4,7 +4,7 @@
 #   A transfer between holders             E metadata update
 #   B pause blocks transfers and ccip_send  F same multiplier scheduled on both chains → reconcile,
 #   C freeze blocks transfers and ccip_send   then both show the same UI amounts once effective
-#   D clawback (source ends frozen)         G ccip_send after the multiplier change keeps UI amounts
+#   D clawback into custody (source frozen) G ccip_send after the multiplier change keeps UI amounts
 #   H a holder can burn their own tokens (Token-2022; unlike Mantle, where burning needs BURN_ROLE)
 #
 # Environment:
@@ -76,9 +76,10 @@ expect_fail "ccip_send from a frozen account" ccip_send "$WORK/user2.json" 10000
 run npx tsx scripts/freeze.ts --operator "$KEYS/ops.json" --mint "$MINT" --owner "$U2" --thaw
 run st transfer "$MINT" 0.01 "$H" --owner "$WORK/user2.json" --fee-payer "$WORK/user2.json" && echo "   transfer after thaw ok"
 
-echo "== D: clawback 0.05 from user2 to holder (source ends frozen)"
-run npx tsx scripts/clawback.ts --payer "$PAYER" --compliance-admin "$KEYS/compliance-admin.json" --mint "$MINT" --source "$U2_ATA" --destination "$H_ATA" --amount 50000000
-echo "   user2: $(amount "$U2_ATA"); state $(st display "$U2_ATA" | awk '/State/{print $2}')"
+echo "== D: clawback 0.05 from user2 into Core's custody wallet (source ends frozen)"
+run npx tsx scripts/clawback.ts --payer "$PAYER" --compliance-admin "$KEYS/compliance-admin.json" --mint "$MINT" --source "$U2_ATA" --amount 50000000
+CUSTODY_ATA=$(awk '/^custody wallet /{print $NF}' "$WORK/step")
+echo "   user2: $(amount "$U2_ATA"); state $(st display "$U2_ATA" | awk '/State/{print $2}'); custody $CUSTODY_ATA: $(amount "$CUSTODY_ATA")"
 run npx tsx scripts/freeze.ts --operator "$KEYS/ops.json" --mint "$MINT" --owner "$U2" --thaw
 
 echo "== E: metadata"

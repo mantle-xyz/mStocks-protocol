@@ -62,4 +62,8 @@ pub enum CoreError {
     NotComplianceAdmin,
     #[msg("Only a mint with no mint authority, or held by the admin, can be unregistered")]
     MintCanStillBeMinted,
+    #[msg("Clawback must go to a token account of the configured custody owner")]
+    NotCustody,
+    #[msg("Custody owner must not be the zero address")]
+    ZeroCustodyOwner,
 }

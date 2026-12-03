@@ -45,3 +45,6 @@ unfreezer = []               # same key as freezer
 
 [ccip]
 solana_ccip_admin = ""       # CCIP token admin and pool owner of every mint: the admin's Squads; empty: admins.admin
+
+[compliance]
+custody = ""                 # the only wallet clawback pays into (Core's set_custody, signed by the compliance admin); a Squads multisig is stored as its vault
