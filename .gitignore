@@ -9,7 +9,8 @@ out/
 
 
 # Generated Safe batch tx JSON (operator output); keep the dir via .gitkeep
-safe-txs/*.json
+safe-txs/**/*.json
+safe-txs/**/*.toml
 
 # Dotenv file
 .env

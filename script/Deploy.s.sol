@@ -162,6 +162,15 @@ contract Deploy is Script {
         vm.stopBroadcast();
     }
 
+    /// @notice Deploys a TokenIssuer implementation for upgrading an existing proxy.
+    function deployTokenIssuerImplementation() external returns (TokenIssuer implementation) {
+        vm.startBroadcast();
+        implementation = new TokenIssuer();
+        vm.stopBroadcast();
+
+        console.log("TokenIssuer impl:        ", address(implementation));
+    }
+
     /// @dev Grants `token`'s ISSUER_ROLE to `issuer`. Requires the broadcaster to hold the token's
     ///      DEFAULT_ADMIN_ROLE (true when the token was created with the broadcaster as temp admin,
     ///      i.e. before TransferAdmin). ISSUER_ROLE is contract-gated, which the issuer proxy
