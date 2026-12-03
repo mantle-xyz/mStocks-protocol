@@ -361,20 +361,21 @@ impl Env {
         self.send(&[ix], &[registrar]).map(|_| ())
     }
 
-    fn unregister_as(&mut self, admin: &Keypair, mint: &Pubkey, mantle_token: [u8; 20]) -> Result<(), String> {
-        let data = self.svm.get_account(mint).unwrap().data;
-        let authority: Option<Pubkey> = StateWithExtensions::<Mint>::unpack(&data).unwrap().base.mint_authority.into();
-        self.unregister_with(admin, mint, mantle_token, authority)
+    /// Hands the mint authority of `m` (held by `m.mint_authority`) to `to`, or removes it.
+    fn set_mint_authority(&mut self, m: &TestMint, to: Option<&Pubkey>) {
+        let ix = token_ix::set_authority(
+            &TOKEN_2022,
+            &m.mint,
+            to,
+            token_ix::AuthorityType::MintTokens,
+            &m.mint_authority.pubkey(),
+            &[],
+        )
+        .unwrap();
+        self.send(&[ix], &[&m.mint_authority]).expect("set mint authority");
     }
 
-    /// Unregisters, passing `mint_authority` as the mint's authority account (None omits it).
-    fn unregister_with(
-        &mut self,
-        admin: &Keypair,
-        mint: &Pubkey,
-        mantle_token: [u8; 20],
-        mint_authority: Option<Pubkey>,
-    ) -> Result<(), String> {
+    fn unregister_as(&mut self, admin: &Keypair, mint: &Pubkey, mantle_token: [u8; 20]) -> Result<(), String> {
         let ix = self.core_ix(
             mstocks_core::accounts::UnregisterMint {
                 admin: admin.pubkey(),
@@ -382,7 +383,6 @@ impl Env {
                 mint: *mint,
                 mint_state: pda(&[MINT_SEED, mint.as_ref()]),
                 mantle_index: pda(&[MANTLE_TOKEN_SEED, &mantle_token]),
-                mint_authority,
             },
             mstocks_core::instruction::UnregisterMint {},
             vec![],
@@ -774,7 +774,7 @@ fn a_mint_held_by_a_program_is_never_unregistered() {
     .unwrap();
     env.send(&[ix], &[&m.mint_authority]).unwrap();
     let admin = env.admin.insecure_clone();
-    assert_err(env.unregister_as(&admin, &m.mint, [30u8; 20]), "MintAuthorityNotAKey");
+    assert_err(env.unregister_as(&admin, &m.mint, [30u8; 20]), "MintCanStillBeMinted");
 }
 
 #[test]
@@ -812,20 +812,28 @@ fn a_mint_held_by_a_token_multisig_is_never_unregistered() {
     env.send(&[create, init, hand_over], &[&multisig, &m.mint_authority]).unwrap();
     assert!(multisig.pubkey().is_on_curve(), "a multisig's address is a plain key's");
     let admin = env.admin.insecure_clone();
-    assert_err(env.unregister_as(&admin, &m.mint, [31u8; 20]), "MintAuthorityNotAKey");
+    assert_err(env.unregister_as(&admin, &m.mint, [31u8; 20]), "MintCanStillBeMinted");
 }
 
+/// Only the admin or nobody may hold the mint authority of a mint that leaves Core: any other key
+/// could mint into it once it is unregistered.
 #[test]
-fn unregistering_requires_the_mint_authority_account() {
+fn a_mint_held_by_another_key_is_never_unregistered() {
     let mut env = Env::new();
-    let m = env.create_mint(MintOpts::valid());
     let registrar = env.registrar.as_ref().unwrap().insecure_clone();
-    env.register_as(&registrar, &m.mint, [32u8; 20]).unwrap();
     let admin = env.admin.insecure_clone();
-    assert_err(env.unregister_with(&admin, &m.mint, [32u8; 20], None), "MintAuthorityNotAKey");
-    let other = Keypair::new().pubkey();
-    assert_err(env.unregister_with(&admin, &m.mint, [32u8; 20], Some(other)), "MintAuthorityNotAKey");
-    env.unregister_with(&admin, &m.mint, [32u8; 20], Some(m.mint_authority.pubkey())).unwrap();
+    // The key that created the mint still holds its mint authority.
+    let m = env.create_mint(MintOpts::valid());
+    env.register_as(&registrar, &m.mint, [32u8; 20]).unwrap();
+    assert_err(env.unregister_as(&admin, &m.mint, [32u8; 20]), "MintCanStillBeMinted");
+    // Handed to the admin, the registration can be undone.
+    env.set_mint_authority(&m, Some(&admin.pubkey()));
+    env.unregister_as(&admin, &m.mint, [32u8; 20]).unwrap();
+    // So it can with no mint authority at all.
+    let n = env.create_mint(MintOpts::valid());
+    env.register_as(&registrar, &n.mint, [33u8; 20]).unwrap();
+    env.set_mint_authority(&n, None);
+    env.unregister_as(&admin, &n.mint, [33u8; 20]).unwrap();
 }
 
 #[test]
@@ -1199,6 +1207,9 @@ fn admin_unregisters_only_an_empty_mint() {
     env.register_as(&registrar, &m.mint, [20u8; 20]).unwrap();
 
     assert!(env.unregister_as(&registrar, &m.mint, [20u8; 20]).is_err(), "only the admin unregisters");
+    // Nobody but the admin may hold the mint authority of a mint that leaves Core.
+    env.set_mint_authority(&m, Some(&admin.pubkey()));
+    let m = TestMint { mint: m.mint, mint_authority: admin.insecure_clone() };
     env.unregister_as(&admin, &m.mint, [20u8; 20]).unwrap();
     assert!(env.svm.get_account(&pda(&[MINT_SEED, m.mint.as_ref()])).is_none_or(|a| a.data.is_empty()));
     let pauser = env.operator(Role::Pauser);

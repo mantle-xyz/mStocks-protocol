@@ -1707,14 +1707,6 @@
               }
             ]
           }
-        },
-        {
-          "name": "mint_authority",
-          "docs": [
-            "it is that key and what kind of account it is. It does not sign: a Squads vault proposes the",
-            "unregistration, and the authority may be a key the multisig cannot add as a signer."
-          ],
-          "optional": true
         }
       ],
       "args": []
@@ -2284,8 +2276,8 @@
     },
     {
       "code": 6029,
-      "name": "MintAuthorityNotAKey",
-      "msg": "Only a mint whose authority is a plain key can be unregistered, not a program address or a token multisig (the CCIP pool's)"
+      "name": "MintCanStillBeMinted",
+      "msg": "Only a mint with no mint authority, or held by the admin, can be unregistered"
     },
     {
       "code": 6030,
