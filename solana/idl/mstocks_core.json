@@ -2176,8 +2176,8 @@
     },
     {
       "code": 6009,
-      "name": "MintAuthorityIsCore",
-      "msg": "Mint authority must belong to the CCIP pool, not this program"
+      "name": "MintAuthorityNotAdmin",
+      "msg": "Mint authority must be the admin until the CCIP pool's mint authority multisig takes it"
     },
     {
       "code": 6010,

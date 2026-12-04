@@ -270,7 +270,9 @@ impl Env {
         let auth = self.authority;
         let hook_authority = opts.hook_authority.unwrap_or(self.hook_admin.pubkey());
         let freeze = opts.freeze_authority.unwrap_or(auth);
-        let mint_auth = if opts.mint_authority_is_core { auth } else { mint_authority.pubkey() };
+        // The fee payer's key is the mint authority while it writes the metadata (Token-2022 wants
+        // its signature), then hands it to the admin in the same transaction, as lib/mint.ts does.
+        let mint_auth = opts.mint_authority.unwrap_or(self.admin.pubkey());
         let m = mint.pubkey();
         let mut ixs = vec![
             create_account(&self.payer.pubkey(), &m, lamports, space as u64, &TOKEN_2022),
@@ -317,21 +319,19 @@ impl Env {
                 "https://example.com".into(),
             ),
         ]);
-        if mint_auth != mint_authority.pubkey() {
-            ixs.push(
-                token_ix::set_authority(
-                    &TOKEN_2022,
-                    &m,
-                    Some(&mint_auth),
-                    token_ix::AuthorityType::MintTokens,
-                    &mint_authority.pubkey(),
-                    &[],
-                )
-                .unwrap(),
-            );
-        }
+        ixs.push(
+            token_ix::set_authority(
+                &TOKEN_2022,
+                &m,
+                Some(&mint_auth),
+                token_ix::AuthorityType::MintTokens,
+                &mint_authority.pubkey(),
+                &[],
+            )
+            .unwrap(),
+        );
         self.send(&ixs, &[&mint, &mint_authority]).expect("create mint");
-        TestMint { mint: m, mint_authority }
+        TestMint { mint: m, mint_authority: self.admin.insecure_clone() }
     }
 
     /// Registers `mint` for a Mantle token no other mint uses, signed by the registrar.
@@ -359,20 +359,6 @@ impl Env {
             vec![],
         );
         self.send(&[ix], &[registrar]).map(|_| ())
-    }
-
-    /// Hands the mint authority of `m` (held by `m.mint_authority`) to `to`, or removes it.
-    fn set_mint_authority(&mut self, m: &TestMint, to: Option<&Pubkey>) {
-        let ix = token_ix::set_authority(
-            &TOKEN_2022,
-            &m.mint,
-            to,
-            token_ix::AuthorityType::MintTokens,
-            &m.mint_authority.pubkey(),
-            &[],
-        )
-        .unwrap();
-        self.send(&[ix], &[&m.mint_authority]).expect("set mint authority");
     }
 
     fn unregister_as(&mut self, admin: &Keypair, mint: &Pubkey, mantle_token: [u8; 20]) -> Result<(), String> {
@@ -566,7 +552,8 @@ struct MintOpts {
     freeze_authority: Option<Pubkey>,
     hook_authority: Option<Pubkey>,
     hook_program: Option<Pubkey>,
-    mint_authority_is_core: bool,
+    /// The mint authority once created (the admin when None).
+    mint_authority: Option<Pubkey>,
     /// The Scaled UI Amount multiplier (1.0 when None).
     multiplier: Option<f64>,
     pointer_authority: Option<Pubkey>,
@@ -587,6 +574,7 @@ impl MintOpts {
 
 struct TestMint {
     mint: Pubkey,
+    /// The admin: the mint authority of a registered mint until the CCIP multisig takes it.
     mint_authority: Keypair,
 }
 
@@ -724,7 +712,9 @@ fn register_mint_rejects_each_misconfiguration() {
         (MintOpts { freeze_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongFreezeAuthority"),
         (MintOpts { hook_program: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
         (MintOpts { hook_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongTransferHook"),
-        (MintOpts { mint_authority_is_core: true, ..MintOpts::valid() }, "MintAuthorityIsCore"),
+        (MintOpts { mint_authority: Some(pda(&[AUTHORITY_SEED])), ..MintOpts::valid() }, "MintAuthorityNotAdmin"),
+        // A plain key could mint, unbacked, until the CCIP handoff: only the admin may hold it.
+        (MintOpts { mint_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "MintAuthorityNotAdmin"),
         (MintOpts { multiplier: Some(1e-10), ..MintOpts::valid() }, "MultiplierOutOfRange"),
         (MintOpts { multiplier: Some(2e9), ..MintOpts::valid() }, "MultiplierOutOfRange"),
         (MintOpts { pointer_authority: Some(Pubkey::new_unique()), ..MintOpts::valid() }, "WrongMetadataPointer"),
@@ -815,25 +805,34 @@ fn a_mint_held_by_a_token_multisig_is_never_unregistered() {
     assert_err(env.unregister_as(&admin, &m.mint, [31u8; 20]), "MintCanStillBeMinted");
 }
 
-/// Only the admin or nobody may hold the mint authority of a mint that leaves Core: any other key
-/// could mint into it once it is unregistered.
+/// Only the admin (from registration until the CCIP handoff) or nobody may hold the mint authority
+/// of a mint that leaves Core: any other key could mint into it once it is unregistered.
 #[test]
 fn a_mint_held_by_another_key_is_never_unregistered() {
     let mut env = Env::new();
-    let registrar = env.registrar.as_ref().unwrap().insecure_clone();
-    let admin = env.admin.insecure_clone();
-    // The key that created the mint still holds its mint authority.
     let m = env.create_mint(MintOpts::valid());
+    let registrar = env.registrar.as_ref().unwrap().insecure_clone();
     env.register_as(&registrar, &m.mint, [32u8; 20]).unwrap();
+    let admin = env.admin.insecure_clone();
+    let key = Keypair::new();
+    let set_minter = |env: &mut Env, current: &Keypair, next: Option<&Pubkey>| {
+        let ix = token_ix::set_authority(
+            &TOKEN_2022,
+            &m.mint,
+            next,
+            token_ix::AuthorityType::MintTokens,
+            &current.pubkey(),
+            &[],
+        )
+        .unwrap();
+        env.send(&[ix], &[current]).map(|_| ())
+    };
+    set_minter(&mut env, &admin, Some(&key.pubkey())).unwrap();
     assert_err(env.unregister_as(&admin, &m.mint, [32u8; 20]), "MintCanStillBeMinted");
-    // Handed to the admin, the registration can be undone.
-    env.set_mint_authority(&m, Some(&admin.pubkey()));
+    // With no mint authority nobody can mint: the registration can be undone.
+    env.svm.airdrop(&key.pubkey(), 1_000_000_000).unwrap();
+    set_minter(&mut env, &key, None).unwrap();
     env.unregister_as(&admin, &m.mint, [32u8; 20]).unwrap();
-    // So it can with no mint authority at all.
-    let n = env.create_mint(MintOpts::valid());
-    env.register_as(&registrar, &n.mint, [33u8; 20]).unwrap();
-    env.set_mint_authority(&n, None);
-    env.unregister_as(&admin, &n.mint, [33u8; 20]).unwrap();
 }
 
 #[test]
@@ -1207,9 +1206,6 @@ fn admin_unregisters_only_an_empty_mint() {
     env.register_as(&registrar, &m.mint, [20u8; 20]).unwrap();
 
     assert!(env.unregister_as(&registrar, &m.mint, [20u8; 20]).is_err(), "only the admin unregisters");
-    // Nobody but the admin may hold the mint authority of a mint that leaves Core.
-    env.set_mint_authority(&m, Some(&admin.pubkey()));
-    let m = TestMint { mint: m.mint, mint_authority: admin.insecure_clone() };
     env.unregister_as(&admin, &m.mint, [20u8; 20]).unwrap();
     assert!(env.svm.get_account(&pda(&[MINT_SEED, m.mint.as_ref()])).is_none_or(|a| a.data.is_empty()));
     let pauser = env.operator(Role::Pauser);

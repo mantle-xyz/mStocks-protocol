@@ -1,8 +1,8 @@
 // Network configuration. NETWORK=mainnet|testnet selects config.<network>.toml (NETWORK may also be a
 // path to a .toml file, for rehearsals): [solana] and [mantle] hold each chain's endpoints and CCIP
-// contracts, [program] / [admins] / [roles] / [ccip] / [compliance] the deployment. The scripts take
-// addresses, selectors and endpoints from it, and a command-line value overrides it. The bash scripts
-// read the same file through lib/config.sh. Without NETWORK the scripts are in local mode:
+// contracts, [program] / [admins] / [roles] / [compliance] the deployment. The scripts take addresses,
+// selectors and endpoints from it, and a command-line value overrides it. The bash scripts read the
+// same file through lib/config.sh. Without NETWORK the scripts are in local mode:
 // every address comes from the command line and the RPC defaults to a local validator.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -25,7 +25,6 @@ export type Config = {
   program: { id: string; min_notice_seconds: number; max_horizon_seconds: number };
   admins: { upgrade_authority: string; admin: string; compliance_admin: string; hook_authority: string };
   roles: Record<string, string[]>;
-  ccip: { solana_ccip_admin: string };
   /** custody: the wallet a clawback pays into (Core's set_custody). */
   compliance?: { custody?: string };
 };
@@ -63,11 +62,6 @@ export const ROLE_NAMES: Record<string, string> = {
   metadata_ops: "MetadataOps",
   mint_registrar: "MintRegistrar",
 };
-
-/** The Solana CCIP token admin and pool owner of every mint: ccip.solana_ccip_admin, else admins.admin. */
-export function ccipAdmin(): string {
-  return config?.ccip.solana_ccip_admin || setting(undefined, "admins.admin", "handoff-to");
-}
 
 /** Mantle JSON-RPC endpoint: MANTLE_RPC_URL, else the config's. */
 export function mantleRpc(): string {

@@ -47,7 +47,7 @@ npx tsx scripts/grant-role.ts --payer "$DEPLOYER" --admin "$KEYS/admin.json" --r
 
 echo "== create-mint"
 # A fresh mint every run, and each Mantle token maps to one mint: use a random placeholder token.
-OUT=$(npx tsx scripts/create-mint.ts --payer "$DEPLOYER" --registrar "$DEPLOYER" --hook-authority "$(pk hook)" \
+OUT=$(npx tsx scripts/create-mint.ts --payer "$DEPLOYER" --registrar "$DEPLOYER" --admin "$(pk admin)" --hook-authority "$(pk hook)" \
   --name "Apple mStock (devnet)" --symbol AAPLm --uri https://example.com/aaplm.json --isin US0378331005 \
   --mantle-token "0x$(openssl rand -hex 20)" --initial-multiplier-1e18 1000000000000000000)
 echo "$OUT"
@@ -58,8 +58,8 @@ echo "== schedule-multiplier (1.5x in 10 minutes)"
 npx tsx scripts/schedule-multiplier.ts --scheduler "$KEYS/scheduler.json" --mint "$MINT" \
   --multiplier-1e18 1500000000000000000 --effective-at $(( $(date +%s) + 600 ))
 
-echo "== mint to user (deployer is still mint authority)"
-USER_ATA=$(npx tsx scripts/dev-mint-to.ts --mint-authority "$DEPLOYER" --mint "$MINT" --owner "$(pk user)" --amount 5000000000 | awk '/^ata: /{print $2}')
+echo "== mint to user (the admin is still the mint authority)"
+USER_ATA=$(npx tsx scripts/dev-mint-to.ts --payer "$DEPLOYER" --mint-authority "$KEYS/admin.json" --mint "$MINT" --owner "$(pk user)" --amount 5000000000 | awk '/^ata: /{print $2}')
 
 echo "== custody wallet (set once; a re-run leaves it)"
 npx tsx scripts/set-custody.ts --payer "$DEPLOYER" --compliance-admin "$KEYS/compliance-admin.json" --owner "$(pk custody)"

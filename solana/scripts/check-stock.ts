@@ -22,7 +22,7 @@ import {
   registryState,
   SYSTEM_PROGRAM,
 } from "./lib/ccip.ts";
-import { ccipAdmin, config, NETWORK, setting } from "./lib/config.ts";
+import { config, NETWORK, setting } from "./lib/config.ts";
 import { authorityPda, mantleTokenOf } from "./lib/core.ts";
 import { parseArgs, required, rpc, withRetry } from "./lib/env.ts";
 import { registeredPool } from "./lib/mantle.ts";
@@ -81,7 +81,8 @@ expect("transfer hook authority", field("TransferHook", "authority"), hook);
 expect("transfer hook program", field("TransferHook", "programId"), SYSTEM_PROGRAM);
 
 console.log(`== CCIP on Solana`);
-const admin = await signerAddress(ccipAdmin());
+// The admin registered the mint with CCIP as its mint authority, so it is token admin and pool owner.
+const admin = mintAdmin;
 const [reg, pool] = [await registryState(ccip), await poolOwnership(ccip)];
 if (!reg || !pool) fail("CCIP", "not registered");
 else {

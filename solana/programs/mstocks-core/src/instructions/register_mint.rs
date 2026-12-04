@@ -16,7 +16,8 @@ use crate::state::*;
 
 /// Registration is an operations task (the `MintRegistrar` role), like deploying a token through
 /// Mantle's `ScaledTokenFactory` with `OPS_ROLE`: `validate_mint` leaves no room for a mint that
-/// keeps an authority outside Core, and each Mantle token maps to at most one mint.
+/// keeps an authority outside Core or a mint authority outside the admin, and each Mantle token maps
+/// to at most one mint.
 #[derive(Accounts)]
 #[instruction(mantle_token: [u8; 20])]
 pub struct RegisterMint<'info> {
@@ -63,6 +64,7 @@ pub fn register_mint(ctx: Context<RegisterMint>, mantle_token: [u8; 20]) -> Resu
         &ctx.accounts.mint.to_account_info(),
         &ctx.accounts.authority.key(),
         &ctx.accounts.config.hook_authority,
+        &ctx.accounts.config.admin,
     )?;
     ctx.accounts.mint_state.set_inner(MintState { mint, mantle_token, bump: ctx.bumps.mint_state });
     ctx.accounts.mantle_index.set_inner(MantleTokenIndex { mint, bump: ctx.bumps.mantle_index });
@@ -73,9 +75,9 @@ pub fn register_mint(ctx: Context<RegisterMint>, mantle_token: [u8; 20]) -> Resu
 /// Undoes a registration made in error (wrong mint or wrong Mantle token), so it can be registered
 /// again correctly. Only while the mint has no supply: once tokens exist, Core must keep operating
 /// it (freeze, pause, clawback all require the registration). And only while nobody but the admin
-/// can mint into it: its mint authority is the admin or none. Any other holder (the CCIP pool's
-/// signer or its multisig, or any key) could mint into the mint after it left Core, so such a mint
-/// stays registered.
+/// can mint into it: the mint authority is the admin (from registration until the CCIP pool's
+/// multisig takes it) or none. Once the CCIP pool can mint, directly or through a token multisig, it
+/// could mint into the mint after it left Core, so a CCIP-connected mint stays registered.
 #[derive(Accounts)]
 pub struct UnregisterMint<'info> {
     #[account(mut)]
@@ -104,8 +106,8 @@ pub fn unregister_mint(ctx: Context<UnregisterMint>) -> Result<()> {
         (base.supply, Option::<Pubkey>::from(base.mint_authority))
     };
     require!(supply == 0, CoreError::MintHasSupply);
-    // The admin is the signer here; anyone else holding the authority (the CCIP pool's signer or its
-    // multisig, or any other key, plain or a multisig on the curve) could still mint.
+    // The admin is the signer here and the only holder registration allows; anyone else (the CCIP
+    // pool's signer or its multisig, or any key the admin handed the authority to) could still mint.
     require!(
         mint_authority.is_none_or(|authority| authority == ctx.accounts.config.admin),
         CoreError::MintCanStillBeMinted
@@ -128,8 +130,9 @@ const ALLOWED_EXTENSIONS: [ExtensionType; 7] = [
 
 /// A mint is only accepted if, from the moment it is registered, every privileged capability is
 /// held by this program (or, for the dormant Transfer Hook, by the configured multisig), it carries
-/// no other extension, and the mint authority belongs to someone else (the CCIP pool).
-fn validate_mint(mint_info: &AccountInfo, authority: &Pubkey, hook_authority: &Pubkey) -> Result<()> {
+/// no other extension, and the mint authority is the admin: no single key can mint between
+/// registration and the moment the admin hands the authority to the CCIP pool's multisig.
+fn validate_mint(mint_info: &AccountInfo, authority: &Pubkey, hook_authority: &Pubkey, admin: &Pubkey) -> Result<()> {
     let data = mint_info.try_borrow_data()?;
     let mint = StateWithExtensions::<Mint>::unpack(&data)?;
     let is_authority = |key: Option<Pubkey>| key == Some(*authority);
@@ -141,7 +144,7 @@ fn validate_mint(mint_info: &AccountInfo, authority: &Pubkey, hook_authority: &P
     for extension in mint.get_extension_types()? {
         require!(ALLOWED_EXTENSIONS.contains(&extension), CoreError::UnexpectedExtension);
     }
-    require!(!is_authority(Option::<Pubkey>::from(mint.base.mint_authority)), CoreError::MintAuthorityIsCore);
+    require!(Option::<Pubkey>::from(mint.base.mint_authority) == Some(*admin), CoreError::MintAuthorityNotAdmin);
     require!(is_authority(Option::<Pubkey>::from(mint.base.freeze_authority)), CoreError::WrongFreezeAuthority);
 
     let scaled = mint.get_extension::<ScaledUiAmountConfig>().map_err(|_| CoreError::WrongScaledUiConfig)?;

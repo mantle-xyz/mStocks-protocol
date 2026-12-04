@@ -4,7 +4,7 @@
 // the other commands sign with a member's key file (--member, default SQUADS_MEMBER) and are for
 // test multisigs and rehearsals, where `propose` imports a base58 exactly as the app does.
 // --multisig is the multisig account address (not the vault) or, with NETWORK set, a config name:
-// admin, compliance_admin, upgrade_authority, unpauser, ccip_admin.
+// admin, compliance_admin, upgrade_authority, unpauser.
 //   tsx scripts/squads.ts status  --multisig <ms> [--index <n>]
 //   tsx scripts/squads.ts create  --creator <kp> --members <a,b,c> --threshold <n> [--time-lock <s>]
 //   tsx scripts/squads.ts propose --multisig <ms> --base58 <transaction> --member <kp> [--memo <text>]
